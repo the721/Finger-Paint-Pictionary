@@ -524,13 +524,13 @@ html, body {
 }
 
 .player-topbar {
-  height: 46px;
+  height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 3px 8px;
   background: var(--card-paper);
   border-bottom: var(--border);
 }
@@ -611,13 +611,13 @@ html, body {
 }
 
 .status-strip {
-  min-height: 36px;
+  min-height: 30px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px;
+  padding: 2px 8px;
   background: rgba(255, 253, 247, 0.9);
   border-bottom: 2px solid rgba(30, 34, 41, 0.14);
 }
@@ -667,14 +667,14 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px;
+  padding: 4px;
 }
 
 .easel-frame {
   position: relative;
-  width: 100%;
-  height: 100%;
-  max-width: min(100%, 680px);
+  aspect-ratio: 3 / 4;
+  max-width: 100%;
+  max-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -682,11 +682,8 @@ html, body {
 
 #paint-canvas {
   display: block;
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-  aspect-ratio: 1 / 1;
+  width: 100%;
+  height: 100%;
   background: #FFFDF7;
   border: 3px solid var(--ink);
   border-radius: 16px;
@@ -794,30 +791,45 @@ html, body {
 
 /* Bottom Controls */
 .bottom-controls {
+  position: relative;
   flex-shrink: 0;
   background: var(--card-paper);
   border-top: var(--border);
-  padding: 8px 10px 10px;
+  padding: 6px 8px;
 }
 
 .verbal-artist-bar {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+}
+
+.paint-palette-popover {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  max-width: 440px;
+  margin: 0 auto;
+  background: var(--card-paper);
+  border: var(--border);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  padding: 10px;
+  z-index: 25;
 }
 
 .paint-pots-row {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
   gap: 8px;
-  max-width: 440px;
-  margin: 0 auto 8px;
+  margin: 0;
 }
 
 .paint-pot {
   position: relative;
-  height: 40px;
+  height: 42px;
   border-radius: 13px;
   border: 2.5px solid var(--ink);
   box-shadow: 0 3px 0 var(--ink), inset 0 5px 0 rgba(255, 255, 255, 0.35);
@@ -844,20 +856,41 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   max-width: 520px;
   margin: 0 auto;
+}
+
+.color-toggle-btn {
+  width: 40px;
+  height: 34px;
+  padding: 0;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.color-toggle-swatch {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.4);
+}
+
+.color-toggle-btn.eraser-mode .color-toggle-swatch {
+  opacity: 0.4;
 }
 
 .brush-sizes-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .size-btn {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 34px;
   border-radius: 10px;
   border: 2px solid var(--ink);
   background: #FFFFFF;
@@ -880,17 +913,17 @@ html, body {
 .utility-tools-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .tool-btn {
-  width: 38px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 10px;
   border: 2px solid var(--ink);
   background: #FFFFFF;
   box-shadow: 0 2px 0 var(--ink);
-  font-size: 1.05rem;
+  font-size: 1rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1000,7 +1033,7 @@ body[data-mode="spectator"] .spectator-panel {
 }
 
 body[data-mode="spectator"] .easel-frame {
-  max-width: min(100%, 820px);
+  max-width: 100%;
 }
 
 @media (max-width: 820px) {
@@ -1292,7 +1325,7 @@ body[data-mode="spectator"] .easel-frame {
 
 .gallery-frame img {
   width: 100%;
-  aspect-ratio: 1 / 1;
+  aspect-ratio: 3 / 4;
   border: 2px solid var(--ink);
   border-radius: 10px;
   background: #FFFDF7;

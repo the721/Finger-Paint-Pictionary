@@ -371,10 +371,10 @@
         </div>
       </aside>
 
-      <!-- Center 1:1 Finger-Paint Easel -->
+      <!-- Center 3:4 Finger-Paint Easel -->
       <div class="canvas-stage">
         <div id="easel-frame" class="easel-frame">
-          <canvas id="paint-canvas" width="900" height="900"></canvas>
+          <canvas id="paint-canvas" width="900" height="1200"></canvas>
           <div class="paper-grain" aria-hidden="true"></div>
 
           <!-- Stroke limit badge for 4-Stroke Chaos Twist -->
@@ -413,18 +413,23 @@
 
     <!-- Bottom Controls Area (Phone Players) -->
     <footer id="player-bottom-controls" class="bottom-controls">
-      <!-- Artist Controls (Strictly 6 Paint Pots + Tools) -->
+      <!-- Artist Controls (Collapsible 6 Paint Colors + Single-Row Tools) -->
       <div id="artist-controls" class="artist-controls hidden">
         <div id="verbal-artist-bar" class="verbal-artist-bar hidden">
           <button id="btn-verbal-got-it" class="btn btn-green btn-sm" type="button">✅ Team Got It!</button>
           <button id="btn-verbal-pass" class="btn btn-amber btn-sm" type="button">⏭️ Pass / Steal</button>
         </div>
 
-        <!-- Row 1: Strictly 6 Glossy Finger-Paint Pots -->
-        <div id="paint-pots-row" class="paint-pots-row" role="group" aria-label="6 Finger Paint Colors"></div>
+        <!-- Floating Popover: Strictly 6 Glossy Finger-Paint Pots -->
+        <div id="paint-palette-popover" class="paint-palette-popover hidden">
+          <div id="paint-pots-row" class="paint-pots-row" role="group" aria-label="6 Finger Paint Colors"></div>
+        </div>
 
-        <!-- Row 2: Brush Sizes + Fill + Eraser + Undo + Clear (No shake-to-clear) -->
+        <!-- Single Compact Row: Color Toggle + Brush Sizes + Fill + Eraser + Undo + Clear -->
         <div class="tools-row">
+          <button id="btn-color-toggle" class="tool-btn color-toggle-btn" type="button" title="Paint Colors" aria-label="Paint Colors" aria-expanded="false">
+            <span id="color-toggle-swatch" class="color-toggle-swatch"></span>
+          </button>
           <div id="brush-sizes-group" class="brush-sizes-group" role="group" aria-label="Brush Sizes"></div>
           <div class="utility-tools-group">
             <button id="tool-fill" class="tool-btn" type="button" title="Flood Fill Bucket" aria-label="Fill Bucket">🪣</button>

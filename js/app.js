@@ -23,6 +23,7 @@ if ('serviceWorker' in navigator) {
 function syncViewportHeight() {
   const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
   document.documentElement.style.setProperty('--app-height', `${Math.round(h)}px`);
+  requestAnimationFrame(fitCanvasToStage);
 }
 syncViewportHeight();
 if (window.visualViewport) {
@@ -49,6 +50,9 @@ function showView(name) {
     el.classList.toggle('active', k === name);
   });
   setWakeLockActive(name === 'game' || name === 'lobby');
+  if (name === 'game') {
+    requestAnimationFrame(fitCanvasToStage);
+  }
 }
 
 function showToast(text, duration = 2400) {
@@ -111,6 +115,42 @@ const paintCanvas = new FingerPaintCanvas($('paint-canvas'), {
   }
 });
 
+function fitCanvasToStage() {
+  const stage = document.querySelector('.canvas-stage');
+  const frame = $('easel-frame');
+  if (!stage || !frame) return;
+  const availW = Math.max(0, stage.clientWidth - 8);
+  const availH = Math.max(0, stage.clientHeight - 8);
+  if (!availW || !availH) return;
+
+  const targetRatio = 3 / 4;
+  let w = availW;
+  let h = Math.floor(w / targetRatio);
+  if (h > availH) {
+    h = availH;
+    w = Math.floor(h * targetRatio);
+  }
+  frame.style.width = `${w}px`;
+  frame.style.height = `${h}px`;
+}
+
+if (typeof ResizeObserver !== 'undefined') {
+  const stageEl = document.querySelector('.canvas-stage');
+  if (stageEl) {
+    new ResizeObserver(() => fitCanvasToStage()).observe(stageEl);
+  }
+}
+
+function setColorPopoverOpen(open) {
+  const popover = $('paint-palette-popover');
+  const toggleBtn = $('btn-color-toggle');
+  if (!popover || !toggleBtn) return;
+  const shouldOpen = Boolean(open);
+  popover.classList.toggle('hidden', !shouldOpen);
+  toggleBtn.classList.toggle('active', shouldOpen);
+  toggleBtn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+}
+
 // Build strictly 6 glossy Finger-Paint Pots + 4 Brush Size Buttons
 function initPaintPalette() {
   const potsRow = $('paint-pots-row');
@@ -133,7 +173,8 @@ function initPaintPalette() {
       if (paintCanvas.tool === 'eraser') {
         paintCanvas.setTool('brush');
       }
-      syncToolButtonsUI();
+      syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
+      setColorPopoverOpen(false);
     });
     potsRow.appendChild(btn);
   });
@@ -159,7 +200,7 @@ function initPaintPalette() {
       if (paintCanvas.tool === 'fill') {
         paintCanvas.setTool('brush');
       }
-      syncToolButtonsUI();
+      syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
     });
     sizesGroup.appendChild(btn);
   });
@@ -173,6 +214,15 @@ function syncToolButtonsUI(allowedColors = null, disableFill = false) {
     btn.classList.toggle('active', !locked && paintCanvas.tool !== 'eraser' && paintCanvas.color === hex);
   });
 
+  const swatch = $('color-toggle-swatch');
+  const toggleBtn = $('btn-color-toggle');
+  if (swatch) {
+    swatch.style.backgroundColor = paintCanvas.color;
+  }
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('eraser-mode', paintCanvas.tool === 'eraser');
+  }
+
   document.querySelectorAll('.size-btn').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.size) === paintCanvas.brushSize);
   });
@@ -184,6 +234,17 @@ function syncToolButtonsUI(allowedColors = null, disableFill = false) {
 }
 
 initPaintPalette();
+syncToolButtonsUI();
+
+$('btn-color-toggle').addEventListener('click', () => {
+  sound.playPop();
+  const isClosed = $('paint-palette-popover').classList.contains('hidden');
+  setColorPopoverOpen(isClosed);
+});
+
+$('paint-canvas').addEventListener('pointerdown', () => {
+  setColorPopoverOpen(false);
+});
 
 $('tool-fill').addEventListener('click', () => {
   sound.playPop();
@@ -194,6 +255,7 @@ $('tool-fill').addEventListener('click', () => {
 $('tool-eraser').addEventListener('click', () => {
   sound.playPop();
   paintCanvas.setTool(paintCanvas.tool === 'eraser' ? 'brush' : 'eraser');
+  setColorPopoverOpen(false);
   syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
 });
 
@@ -811,6 +873,9 @@ function renderActiveGame(state) {
   // Bottom Controls (Phone Players)
   if (myRole === 'player') {
     const showArtistTray = amArtist && (state.phase === 'PAINTING' || state.phase === 'STEAL');
+    if (!showArtistTray) {
+      setColorPopoverOpen(false);
+    }
     $('artist-controls').classList.toggle('hidden', !showArtistTray);
     $('verbal-artist-bar').classList.toggle('hidden', state.settings.guessMode !== 'verbal');
 
@@ -841,6 +906,7 @@ function renderActiveGame(state) {
   if (isHost && !$('host-drawer-backdrop').classList.contains('hidden')) {
     renderHostDrawer();
   }
+  requestAnimationFrame(fitCanvasToStage);
 }
 
 function updatePhoneStatusStrip() {
@@ -1234,6 +1300,7 @@ class PassAndPlayController {
     $('overlay-status').classList.add('hidden');
 
     $('artist-controls').classList.add('hidden');
+    setColorPopoverOpen(false);
     $('guesser-controls').classList.add('hidden');
     $('verbal-guesser-banner').classList.add('hidden');
   }
@@ -1354,10 +1421,11 @@ class PassAndPlayController {
       winnerTeam,
       points: pts,
       badgeText,
-      image: paintCanvas.exportThumbnail(540)
+      image: paintCanvas.exportThumbnail(480)
     });
 
     this._renderHUD();
+    setColorPopoverOpen(false);
     $('artist-controls').classList.add('hidden');
     $('overlay-status').classList.remove('hidden');
     $('overlay-status-badge').textContent = badgeText;

@@ -696,7 +696,7 @@ export class HostEngine {
 
   _saveToGallery(winnerTeam, points, badgeText) {
     const word = this.currentTurn.selected?.word || 'Mystery';
-    const image = this.mirrorCanvas.exportThumbnail(540);
+    const image = this.mirrorCanvas.exportThumbnail(480);
     this.gallery.push({
       round: this.round,
       team: this.currentTurn.team,

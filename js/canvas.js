@@ -1,7 +1,8 @@
 // Deterministic 900x900 Finger-Paint Canvas Engine
 // Strictly 6 Paint Colors + Warm Art Paper Eraser + Non-Recursive Scanline Flood Fill
 
-export const CANVAS_SIZE = 900;
+export const CANVAS_WIDTH = 900;
+export const CANVAS_HEIGHT = 1200;
 export const PAPER_COLOR = '#FFFDF7';
 
 export const PAINT_COLORS = [
@@ -26,21 +27,25 @@ function hexToRgb(hex) {
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
 }
 
-function clampCoord(val) {
-  return Math.max(0, Math.min(CANVAS_SIZE - 1, Math.round(val)));
+function clampX(val) {
+  return Math.max(0, Math.min(CANVAS_WIDTH - 1, Math.round(val)));
+}
+
+function clampY(val) {
+  return Math.max(0, Math.min(CANVAS_HEIGHT - 1, Math.round(val)));
 }
 
 /**
- * Fast non-recursive scanline flood fill on a 900x900 canvas context.
+ * Fast non-recursive scanline flood fill on a 900x1200 canvas context.
  */
 export function floodFill(ctx, startX, startY, hexColor) {
-  const sx = clampCoord(startX);
-  const sy = clampCoord(startY);
+  const sx = clampX(startX);
+  const sy = clampY(startY);
   const [fillR, fillG, fillB] = hexToRgb(hexColor);
 
-  const img = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  const img = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
   const data = img.data;
-  const startIdx = (sy * CANVAS_SIZE + sx) * 4;
+  const startIdx = (sy * CANVAS_WIDTH + sx) * 4;
   const seedR = data[startIdx];
   const seedG = data[startIdx + 1];
   const seedB = data[startIdx + 2];
@@ -51,9 +56,9 @@ export function floodFill(ctx, startX, startY, hexColor) {
   }
 
   const tolerance = 90;
-  const visited = new Uint8Array(CANVAS_SIZE * CANVAS_SIZE);
+  const visited = new Uint8Array(CANVAS_WIDTH * CANVAS_HEIGHT);
   // Pre-allocated typed stack for (x, y) pairs
-  const stack = new Int32Array(CANVAS_SIZE * CANVAS_SIZE * 2);
+  const stack = new Int32Array(CANVAS_WIDTH * CANVAS_HEIGHT * 2);
   let sp = 0;
   stack[sp++] = sx;
   stack[sp++] = sy;
@@ -81,7 +86,7 @@ export function floodFill(ctx, startX, startY, hexColor) {
     const y = stack[--sp];
     const x = stack[--sp];
     let lx = x;
-    let rowOffset = y * CANVAS_SIZE;
+    let rowOffset = y * CANVAS_WIDTH;
 
     if (!matchesSeed(rowOffset + lx)) continue;
 
@@ -92,13 +97,13 @@ export function floodFill(ctx, startX, startY, hexColor) {
     let spanAbove = false;
     let spanBelow = false;
 
-    for (let cx = lx; cx < CANVAS_SIZE; cx++) {
+    for (let cx = lx; cx < CANVAS_WIDTH; cx++) {
       const idx = rowOffset + cx;
       if (!matchesSeed(idx)) break;
       paintPixel(idx);
 
       if (y > 0) {
-        const upIdx = (y - 1) * CANVAS_SIZE + cx;
+        const upIdx = (y - 1) * CANVAS_WIDTH + cx;
         const upMatch = matchesSeed(upIdx);
         if (!spanAbove && upMatch) {
           stack[sp++] = cx;
@@ -109,8 +114,8 @@ export function floodFill(ctx, startX, startY, hexColor) {
         }
       }
 
-      if (y < CANVAS_SIZE - 1) {
-        const downIdx = (y + 1) * CANVAS_SIZE + cx;
+      if (y < CANVAS_HEIGHT - 1) {
+        const downIdx = (y + 1) * CANVAS_WIDTH + cx;
         const downMatch = matchesSeed(downIdx);
         if (!spanBelow && downMatch) {
           stack[sp++] = cx;
@@ -183,8 +188,8 @@ export class FingerPaintCanvas {
   constructor(canvasEl, options = {}) {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext('2d', { willReadFrequently: true });
-    this.canvas.width = CANVAS_SIZE;
-    this.canvas.height = CANVAS_SIZE;
+    this.canvas.width = CANVAS_WIDTH;
+    this.canvas.height = CANVAS_HEIGHT;
 
     this.onEmit = options.onEmit || (() => {});
     this.onStrokeStateChange = options.onStrokeStateChange || (() => {});
@@ -287,8 +292,8 @@ export class FingerPaintCanvas {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return { x: 0, y: 0 };
     return {
-      x: clampCoord(((e.clientX - rect.left) / rect.width) * CANVAS_SIZE),
-      y: clampCoord(((e.clientY - rect.top) / rect.height) * CANVAS_SIZE)
+      x: clampX(((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH),
+      y: clampY(((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT)
     };
   }
 
@@ -522,7 +527,7 @@ export class FingerPaintCanvas {
   _fillPaper() {
     this.ctx.save();
     this.ctx.fillStyle = PAPER_COLOR;
-    this.ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    this.ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
     this.ctx.restore();
   }
 
@@ -649,24 +654,26 @@ export class FingerPaintCanvas {
   }
 
   /**
-   * Captures a compact 540x540 PNG data URL of the current drawing for the Museum Gallery.
+   * Captures a compact 3:4 PNG data URL (default 480x640) of the current drawing for the Museum Gallery.
    */
-  exportThumbnail(size = 540) {
+  exportThumbnail(maxWidth = 480) {
     // Render cleanly without disappearing-ink fade so gallery preserves the artwork
+    const w = maxWidth;
+    const h = Math.round(maxWidth * (CANVAS_HEIGHT / CANVAS_WIDTH));
     const temp = document.createElement('canvas');
-    temp.width = size;
-    temp.height = size;
+    temp.width = w;
+    temp.height = h;
     const tctx = temp.getContext('2d');
 
     if (this.disappearingInk) {
       const prevDisappearing = this.disappearingInk;
       this.disappearingInk = false;
       this.redraw();
-      tctx.drawImage(this.canvas, 0, 0, size, size);
+      tctx.drawImage(this.canvas, 0, 0, w, h);
       this.disappearingInk = prevDisappearing;
       this.redraw();
     } else {
-      tctx.drawImage(this.canvas, 0, 0, size, size);
+      tctx.drawImage(this.canvas, 0, 0, w, h);
     }
 
     return temp.toDataURL('image/png');
