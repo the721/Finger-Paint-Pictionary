@@ -1,0 +1,19 @@
+{
+  "name": "Finger Paint Pictionary",
+  "short_name": "Finger Paint",
+  "description": "Free cross-platform finger-paint pictionary party game for iPhone, Android, and iPad Spectator.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFF8EC",
+  "theme_color": "#E63946",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

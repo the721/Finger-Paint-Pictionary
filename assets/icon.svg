@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF8EC"/>
+      <stop offset="100%" stop-color="#FFE8C2"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="0" flood-color="#1E2229"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#1E2229" stroke-width="14"/>
+
+  <!-- Easel legs -->
+  <path d="M168 380 L132 456 M344 380 L380 456 M256 385 L256 462" stroke="#9C5221" stroke-width="24" stroke-linecap="round"/>
+  <path d="M168 380 L132 456 M344 380 L380 456 M256 385 L256 462" stroke="#1E2229" stroke-width="6" stroke-linecap="round" opacity="0.25"/>
+
+  <!-- Easel Canvas -->
+  <rect x="92" y="74" width="328" height="308" rx="28" fill="#FFFDF7" stroke="#1E2229" stroke-width="14" filter="url(#shadow)"/>
+
+  <!-- Expressive Finger Paint Swirls (the 6 palette colors) -->
+  <path d="M142 260 C150 155, 210 135, 250 198 C288 256, 336 226, 366 156" fill="none" stroke="#E63946" stroke-width="34" stroke-linecap="round"/>
+  <path d="M150 302 C205 275, 252 325, 354 274" fill="none" stroke="#1D84E5" stroke-width="30" stroke-linecap="round"/>
+  <path d="M174 176 C214 134, 294 126, 334 178" fill="none" stroke="#FFB703" stroke-width="26" stroke-linecap="round"/>
+
+  <!-- Finger Paint Dots -->
+  <circle cx="164" cy="148" r="22" fill="#2A9D50" stroke="#1E2229" stroke-width="7"/>
+  <circle cx="352" cy="222" r="20" fill="#FFB703" stroke="#1E2229" stroke-width="7"/>
+  <circle cx="258" cy="292" r="18" fill="#9C5221" stroke="#1E2229" stroke-width="7"/>
+  <circle cx="348" cy="134" r="15" fill="#1E2229"/>
+
+  <!-- Glossy highlights -->
+  <circle cx="158" cy="141" r="6" fill="#FFFFFF" opacity="0.75"/>
+  <circle cx="346" cy="216" r="5" fill="#FFFFFF" opacity="0.75"/>
+  <path d="M144 252 C154 168, 200 148, 232 184" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" opacity="0.45"/>
+</svg>
