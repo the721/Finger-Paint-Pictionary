@@ -214,18 +214,6 @@ html, body {
   padding-top: 4px;
 }
 
-.brand-badge {
-  display: inline-block;
-  background: var(--amber);
-  border: 2px solid var(--ink);
-  border-radius: 999px;
-  padding: 4px 12px;
-  font-weight: 800;
-  font-size: 0.8rem;
-  box-shadow: var(--shadow-sm);
-  margin-bottom: 8px;
-}
-
 .brand-title {
   margin: 0;
   font-family: var(--font-display);
