@@ -12,7 +12,7 @@ A 100% free, cross-platform multiplayer finger-painting party game built for **i
 - **Party Rules & Chaos Paint Twists**:
   - Type guesses on phones (with fuzzy *"🔥 So close!"* typo alerts) or switch to **Shout Out Loud** living-room mode.
   - Optional **15-Second Team Steal**, **Progressive Letter Hints**, **Kids/Family Filter**, and balanced **Chaos Paint Twists** (*2-Color Mystery*, *Disappearing Ink*, *4-Stroke Limit*, and *All-Play Finale*).
-  - **750+ Curated Drawable Words** across 7 categories with no-repeat tracking.
+  - **850+ Curated Drawable Words** across 14 single-topic categories with no-repeat tracking.
   - **End-of-Game Art Gallery** with 1-tap PNG downloads.
 
 ## Free Hosting on GitHub Pages
