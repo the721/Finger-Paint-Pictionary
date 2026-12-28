@@ -1,4 +1,6 @@
 // 100% Synthesized Web Audio Party SFX (zero external audio files)
+(() => {
+const FPP = (window.FPP = window.FPP || {});
 
 const MUTE_KEY = 'fpp_muted_v1';
 
@@ -140,4 +142,6 @@ class SoundEngine {
   }
 }
 
-export const sound = new SoundEngine();
+const sound = new SoundEngine();
+FPP.sound = sound;
+})();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fpp-cache-v1';
+const CACHE_NAME = 'fpp-cache-v2';
 const LOCAL_ASSETS = [
   './',
   './index.html',

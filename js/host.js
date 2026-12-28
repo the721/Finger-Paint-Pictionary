@@ -1,16 +1,15 @@
 // Authoritative Host Game Engine for Multi-Phone + iPad Spectator Mode
 // Host player connects via LocalLoopbackClient using the exact same filtered state as guests.
+(() => {
+const FPP = (window.FPP = window.FPP || {});
+const { WordDeck, PAINT_COLORS, FingerPaintCanvas, evaluateGuess, buildWordHint, sanitizeName } = FPP;
 
-import { WordDeck } from './words.js';
-import { PAINT_COLORS, FingerPaintCanvas } from './canvas.js';
-import { evaluateGuess, buildWordHint, sanitizeName } from './utils.js';
-
-export const TEAM_INFO = {
+const TEAM_INFO = {
   red: { id: 'red', name: 'Crimson Brushes', emoji: '🔴' },
   blue: { id: 'blue', name: 'Cobalt Splash', emoji: '🔵' }
 };
 
-export const CHAOS_TWISTS = {
+const CHAOS_TWISTS = {
   two_color: {
     id: 'two_color',
     label: '2-Color Mystery',
@@ -42,7 +41,7 @@ export const CHAOS_TWISTS = {
   }
 };
 
-export class HostEngine {
+class HostEngine {
   constructor(network, hostPlayerId, hostName) {
     this.net = network;
     this.hostPlayerId = hostPlayerId;
@@ -78,6 +77,7 @@ export class HostEngine {
       isHost: true,
       connected: true,
       connId: 'local_host_client',
+      lastSeen: Date.now(),
       drawCount: 0,
       pointsEarned: 0
     });
@@ -96,12 +96,56 @@ export class HostEngine {
     this._tickInterval = null;
     this._phaseEndTimeout = null;
     this._lastTickWholeSecond = null;
+    this._presenceInterval = setInterval(() => this._sweepPresence(), 10000);
+  }
+
+  _touchClient(connId) {
+    const info = this.connToClient.get(connId);
+    if (!info) return;
+    const now = Date.now();
+    if (info.role === 'spectator') {
+      const sp = this.spectators.get(info.id);
+      if (sp) sp.lastSeen = now;
+    } else {
+      const p = this.players.get(info.id);
+      if (p) {
+        p.lastSeen = now;
+        if (!p.connected) {
+          p.connected = true;
+          this.broadcastState();
+        }
+      }
+    }
+  }
+
+  _sweepPresence() {
+    const now = Date.now();
+    let changed = false;
+    for (const p of this.players.values()) {
+      if (p.isHost || !p.connected) continue;
+      const rtcUp = this.net.hasOpenRtc && p.connId ? this.net.hasOpenRtc(p.connId) : false;
+      if (!rtcUp && now - (p.lastSeen || 0) > 30000) {
+        p.connected = false;
+        changed = true;
+      }
+    }
+    for (const [sid, sp] of this.spectators.entries()) {
+      const rtcUp = this.net.hasOpenRtc && sp.connId ? this.net.hasOpenRtc(sp.connId) : false;
+      if (!rtcUp && now - (sp.lastSeen || 0) > 35000) {
+        this.spectators.delete(sid);
+        changed = true;
+      }
+    }
+    if (changed) this.broadcastState();
   }
 
   handleMessage(connId, msg) {
     if (!msg || !msg.type) return;
+    this._touchClient(connId);
 
     switch (msg.type) {
+      case 'PING':
+        break;
       case 'HELLO':
         this._handleHello(connId, msg);
         break;
@@ -181,14 +225,16 @@ export class HostEngine {
   handleDisconnect(connId) {
     const info = this.connToClient.get(connId);
     if (!info) return;
-    this.connToClient.delete(connId);
+    const now = Date.now();
     if (info.role === 'spectator') {
+      const sp = this.spectators.get(info.id);
+      if (sp && now - (sp.lastSeen || 0) < 25000) return; // Still active via WSS Relay
       this.spectators.delete(info.id);
     } else {
       const p = this.players.get(info.id);
+      if (p && now - (p.lastSeen || 0) < 25000) return; // Still active via WSS Relay
       if (p) {
         p.connected = false;
-        p.connId = null;
       }
     }
     this.broadcastState();
@@ -207,9 +253,10 @@ export class HostEngine {
     this.connToClient.set(connId, { id, role });
 
     if (role === 'spectator') {
-      this.spectators.set(id, { id, name, connId });
+      this.spectators.set(id, { id, name, connId, lastSeen: Date.now() });
       this.broadcastState();
       this._syncCanvasToConn(connId);
+      if (this.phase === 'GAME_OVER') this._sendGalleryItemsToConn(connId);
       return;
     }
 
@@ -218,6 +265,7 @@ export class HostEngine {
       existing.name = name;
       existing.connected = true;
       existing.connId = connId;
+      existing.lastSeen = Date.now();
     } else {
       const redCount = this._teamMembers('red').length;
       const blueCount = this._teamMembers('blue').length;
@@ -231,12 +279,17 @@ export class HostEngine {
         isHost: id === this.hostPlayerId,
         connected: true,
         connId,
+        lastSeen: Date.now(),
         drawCount: 0,
         pointsEarned: 0
       });
     }
 
     this.broadcastState();
+
+    if (this.phase === 'GAME_OVER') {
+      this._sendGalleryItemsToConn(connId);
+    }
 
     // Catch up reconnect / mid-round join
     if (this.currentTurn) {
@@ -696,7 +749,7 @@ export class HostEngine {
 
   _saveToGallery(winnerTeam, points, badgeText) {
     const word = this.currentTurn.selected?.word || 'Mystery';
-    const image = this.mirrorCanvas.exportThumbnail(480);
+    const image = this.mirrorCanvas.exportThumbnail(360);
     this.gallery.push({
       round: this.round,
       team: this.currentTurn.team,
@@ -745,6 +798,19 @@ export class HostEngine {
     this.currentTurn = null;
     this.paused = false;
     this.broadcastState();
+    this._broadcastGalleryItems();
+  }
+
+  _broadcastGalleryItems() {
+    this.gallery.forEach((item, index) => {
+      this.net.broadcast({ type: 'GALLERY_ITEM', index, item });
+    });
+  }
+
+  _sendGalleryItemsToConn(connId) {
+    this.gallery.forEach((item, index) => {
+      this.net.sendTo(connId, { type: 'GALLERY_ITEM', index, item });
+    });
   }
 
   _clearTimers() {
@@ -810,7 +876,10 @@ export class HostEngine {
       spectatorCount: this.spectators.size,
       turn: publicTurn,
       guessFeed: this.guessFeed.slice(-14),
-      gallery: this.phase === 'GAME_OVER' ? this.gallery : []
+      galleryCount: this.phase === 'GAME_OVER' ? this.gallery.length : 0,
+      gallery: this.phase === 'GAME_OVER'
+        ? this.gallery.map((g) => ({ ...g, image: '' }))
+        : []
     };
   }
 
@@ -820,5 +889,16 @@ export class HostEngine {
 
   destroy() {
     this._clearTimers();
+    if (this._presenceInterval) {
+      clearInterval(this._presenceInterval);
+      this._presenceInterval = null;
+    }
   }
 }
+
+Object.assign(FPP, {
+  TEAM_INFO,
+  CHAOS_TWISTS,
+  HostEngine
+});
+})();

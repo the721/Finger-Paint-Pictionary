@@ -1,19 +1,25 @@
-import { PAINT_COLORS, BRUSH_SIZES, FingerPaintCanvas } from './canvas.js';
-import { WordDeck } from './words.js';
-import { sound } from './audio.js';
-import {
+(() => {
+const FPP = (window.FPP = window.FPP || {});
+const {
+  PAINT_COLORS,
+  BRUSH_SIZES,
+  FingerPaintCanvas,
+  WordDeck,
+  sound,
   generateRoomCode,
   generateId,
   sanitizeName,
   getInviteUrl,
   renderQRCode,
-  setWakeLockActive
-} from './utils.js';
-import { HostNetwork, ClientNetwork } from './network.js';
-import { HostEngine, CHAOS_TWISTS } from './host.js';
+  setWakeLockActive,
+  HostNetwork,
+  ClientNetwork,
+  HostEngine,
+  CHAOS_TWISTS
+} = FPP;
 
-// Register PWA Service Worker
-if ('serviceWorker' in navigator) {
+// Register PWA Service Worker (skip on local file:// to prevent browser error)
+if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
@@ -93,6 +99,8 @@ let lastPhase = null;
 let lastTimerWhole = null;
 let lastTurnKey = null;
 let joinPreferredTeam = '';
+let receivedGallery = [];
+let lastHostOnlineStatus = { online: false, peerUp: false, relayUp: false };
 
 // Canvas Setup
 const paintCanvas = new FingerPaintCanvas($('paint-canvas'), {
@@ -376,9 +384,40 @@ function teardownMultiplayer() {
   isHost = false;
   myRole = 'player';
   mySecretWord = null;
+  receivedGallery = [];
+  lastHostOnlineStatus = { online: false, peerUp: false, relayUp: false };
   document.body.dataset.mode = 'player';
   $('host-drawer-backdrop').classList.add('hidden');
 }
+
+function updateHostConnPills(status) {
+  lastHostOnlineStatus = status;
+  const label = status.online
+    ? '🟢 Live Online'
+    : navigator.onLine === false
+    ? '📡 Offline'
+    : '⏳ Connecting...';
+  ['host-conn-pill', 'drawer-conn-pill'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('online', Boolean(status.online));
+  });
+}
+
+$('host-conn-pill').addEventListener('click', () => {
+  if (hostNet) {
+    hostNet.reconnectNow();
+    showToast('🔄 Refreshing room connection...');
+  }
+});
+
+$('drawer-conn-pill').addEventListener('click', () => {
+  if (hostNet) {
+    hostNet.reconnectNow();
+    showToast('🔄 Refreshing room connection...');
+  }
+});
 
 $('btn-open-host').addEventListener('click', () => {
   sound.unlock();
@@ -395,6 +434,7 @@ $('btn-open-host').addEventListener('click', () => {
     onClientMessage: (connId, msg) => hostEngine?.handleMessage(connId, msg),
     onClientDisconnect: (connId) => hostEngine?.handleDisconnect(connId),
     onPeerOpen: () => showToast(`Room ${roomCode} is live!`),
+    onStatusChange: (st) => updateHostConnPills(st),
     onPeerError: (err) => {
       showToast(err.message || 'Peer network warning');
     }
@@ -405,7 +445,7 @@ $('btn-open-host').addEventListener('click', () => {
   attachClientTransport(localClient);
   hostNet.start();
 
-  // Render initial state immediately while PeerJS opens
+  // Render initial state immediately while transports open
   handleRoomState(hostEngine.buildPublicState());
   showView('lobby');
 });
@@ -429,23 +469,31 @@ function startRemoteClient(role) {
   document.body.dataset.mode = role === 'spectator' ? 'spectator' : 'player';
 
   const statusEl = $('join-status-msg');
-  statusEl.textContent = `Connecting to room ${code}...`;
+  statusEl.textContent = `Connecting to Room ${code}...`;
   statusEl.classList.remove('hidden');
 
-  const client = new ClientNetwork(code, {
+  const helloPayload = {
+    type: 'HELLO',
+    playerId: myPlayerId,
+    name,
+    role,
+    preferredTeam: joinPreferredTeam
+  };
+
+  const client = new ClientNetwork(code, myPlayerId, {
+    onStatus: (text) => {
+      if (!roomState) {
+        statusEl.textContent = text;
+        statusEl.classList.remove('hidden');
+      }
+    },
     onOpen: () => {
-      statusEl.classList.add('hidden');
-      client.send({
-        type: 'HELLO',
-        playerId: myPlayerId,
-        name,
-        role,
-        preferredTeam: joinPreferredTeam
-      });
-      showView('lobby');
+      if (!roomState) {
+        statusEl.textContent = `Connected — joining Room ${code}...`;
+      }
     },
     onClose: () => {
-      if (activeMode === 'multiplayer') {
+      if (activeMode === 'multiplayer' && roomState) {
         showToast('Connection paused — reconnecting...');
       }
     },
@@ -456,7 +504,7 @@ function startRemoteClient(role) {
   });
 
   attachClientTransport(client);
-  client.connect();
+  client.connect(helloPayload);
 }
 
 $('btn-confirm-join-player').addEventListener('click', () => startRemoteClient('player'));
@@ -468,7 +516,19 @@ function attachClientTransport(transport) {
     if (!msg || !msg.type) return;
     switch (msg.type) {
       case 'ROOM_STATE':
+        if (clientTransport && typeof clientTransport.markJoined === 'function') {
+          clientTransport.markJoined();
+        }
+        $('join-status-msg').classList.add('hidden');
         handleRoomState(msg);
+        break;
+      case 'GALLERY_ITEM':
+        if (typeof msg.index === 'number' && msg.item) {
+          receivedGallery[msg.index] = msg.item;
+          if (roomState && roomState.phase === 'GAME_OVER') {
+            renderGalleryView(roomState.scores, roomState.players, mergeGalleryState(roomState.gallery));
+          }
+        }
         break;
       case 'CANVAS_OP':
         paintCanvas.applyRemoteOp(msg.payload);
@@ -726,6 +786,7 @@ function handleRoomState(state) {
   }
 
   if (phase === 'LOBBY') {
+    receivedGallery = [];
     showView('lobby');
     renderLobby(state);
     return;
@@ -733,7 +794,7 @@ function handleRoomState(state) {
 
   if (phase === 'GAME_OVER') {
     showView('gallery');
-    renderGalleryView(state.scores, state.players, state.gallery);
+    renderGalleryView(state.scores, state.players, mergeGalleryState(state.gallery));
     return;
   }
 
@@ -1116,6 +1177,22 @@ function renderHostDrawer() {
   }
 }
 
+function mergeGalleryState(metaList) {
+  const list = Array.isArray(metaList) ? metaList : [];
+  const total = Math.max(list.length, receivedGallery.length);
+  const out = [];
+  for (let i = 0; i < total; i++) {
+    const full = receivedGallery[i];
+    const meta = list[i];
+    if (full && full.image) {
+      out.push(full);
+    } else if (meta) {
+      out.push(meta);
+    }
+  }
+  return out;
+}
+
 function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson Brushes', blue: 'Cobalt Splash' }) {
   $('final-score-red').textContent = String(scores.red);
   $('final-score-blue').textContent = String(scores.blue);
@@ -1153,10 +1230,17 @@ function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson
     const card = document.createElement('article');
     card.className = 'gallery-frame';
 
-    const img = document.createElement('img');
-    img.src = item.image;
-    img.alt = `${item.word} by ${item.artistName}`;
-    card.appendChild(img);
+    if (item.image) {
+      const img = document.createElement('img');
+      img.src = item.image;
+      img.alt = `${item.word} by ${item.artistName}`;
+      card.appendChild(img);
+    } else {
+      const ph = document.createElement('div');
+      ph.style.cssText = 'width:100%;aspect-ratio:3/4;border:2px solid var(--ink);border-radius:10px;display:flex;align-items:center;justify-content:center;background:#FFFDF7;font-weight:800;color:var(--ink-muted);';
+      ph.textContent = '🎨 Loading artwork...';
+      card.appendChild(ph);
+    }
 
     const meta = document.createElement('div');
     meta.className = 'gallery-meta';
@@ -1172,10 +1256,13 @@ function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson
     saveBtn.type = 'button';
     saveBtn.className = 'btn btn-blue btn-xs';
     saveBtn.textContent = '💾 Save';
+    saveBtn.disabled = !item.image;
     saveBtn.addEventListener('click', () => {
+      if (!item.image) return;
+      const ext = item.image.startsWith('data:image/jpeg') ? 'jpg' : 'png';
       const a = document.createElement('a');
       a.href = item.image;
-      a.download = `finger-paint-${idx + 1}-${item.word.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+      a.download = `finger-paint-${idx + 1}-${item.word.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
       a.click();
     });
 
@@ -1421,7 +1508,7 @@ class PassAndPlayController {
       winnerTeam,
       points: pts,
       badgeText,
-      image: paintCanvas.exportThumbnail(480)
+      image: paintCanvas.exportThumbnail(360)
     });
 
     this._renderHUD();
@@ -1510,3 +1597,4 @@ $('btn-toggle-word-hide').addEventListener('click', () => {
     passPlay._renderHUD();
   }
 });
+})();

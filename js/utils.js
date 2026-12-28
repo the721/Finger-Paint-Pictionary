@@ -1,8 +1,11 @@
 // Shared utilities: room codes, fuzzy guess matching, masked hints, QR generation, WakeLock
+(() => {
+const FPP = (window.FPP = window.FPP || {});
 
+const PUBLIC_GAME_URL = 'https://the721.github.io/Finger-Paint-Pictionary/';
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // Omits I and O to avoid visual ambiguity
 
-export function generateRoomCode(length = 4) {
+function generateRoomCode(length = 4) {
   let out = '';
   for (let i = 0; i < length; i++) {
     out += ROOM_CHARS[Math.floor(Math.random() * ROOM_CHARS.length)];
@@ -10,14 +13,14 @@ export function generateRoomCode(length = 4) {
   return out;
 }
 
-export function generateId(prefix = 'p') {
+function generateId(prefix = 'p') {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
   }
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function sanitizeName(raw, fallback = 'Artist') {
+function sanitizeName(raw, fallback = 'Artist') {
   const cleaned = String(raw || '')
     .replace(/[\r\n\t]+/g, ' ')
     .trim()
@@ -25,7 +28,7 @@ export function sanitizeName(raw, fallback = 'Artist') {
   return cleaned || fallback;
 }
 
-export function normalizeText(str) {
+function normalizeText(str) {
   return String(str || '')
     .toLowerCase()
     .normalize('NFD')
@@ -36,7 +39,7 @@ export function normalizeText(str) {
     .replace(/^(a|an|the)\s+/, '');
 }
 
-export function levenshtein(a, b) {
+function levenshtein(a, b) {
   if (a === b) return 0;
   const la = a.length;
   const lb = b.length;
@@ -75,7 +78,7 @@ function stripPlural(s) {
  * Evaluates a player's guess against a target prompt.
  * Returns 'exact' | 'close' | 'miss'
  */
-export function evaluateGuess(rawGuess, targetWord) {
+function evaluateGuess(rawGuess, targetWord) {
   const guess = normalizeText(rawGuess);
   const target = normalizeText(targetWord);
   if (!guess || !target) return 'miss';
@@ -116,7 +119,7 @@ export function evaluateGuess(rawGuess, targetWord) {
 /**
  * Builds masked hint string (e.g. "_ _ T _ _ _ _") revealing indices deterministically.
  */
-export function buildWordHint(word, revealIndices = []) {
+function buildWordHint(word, revealIndices = []) {
   if (!word) return '';
   const revealSet = new Set(revealIndices);
   let out = '';
@@ -135,14 +138,19 @@ export function buildWordHint(word, revealIndices = []) {
   return out.trim();
 }
 
-export function getInviteUrl(roomCode) {
-  const url = new URL(window.location.href);
+function getInviteUrl(roomCode) {
+  const isLocal =
+    window.location.protocol === 'file:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+  const base = isLocal ? PUBLIC_GAME_URL : window.location.href;
+  const url = new URL(base);
   url.search = `?room=${encodeURIComponent(roomCode)}`;
   url.hash = '';
   return url.toString();
 }
 
-export function renderQRCode(containerEl, url) {
+function renderQRCode(containerEl, url) {
   if (!containerEl) return;
   containerEl.innerHTML = '';
   try {
@@ -173,7 +181,7 @@ export function renderQRCode(containerEl, url) {
 let wakeLockSentinel = null;
 let wakeLockDesired = false;
 
-export async function setWakeLockActive(active) {
+async function setWakeLockActive(active) {
   wakeLockDesired = Boolean(active);
   if (!('wakeLock' in navigator)) return;
   if (wakeLockDesired) {
@@ -201,3 +209,18 @@ document.addEventListener('visibilitychange', () => {
     setWakeLockActive(true);
   }
 });
+
+Object.assign(FPP, {
+  PUBLIC_GAME_URL,
+  generateRoomCode,
+  generateId,
+  sanitizeName,
+  normalizeText,
+  levenshtein,
+  evaluateGuess,
+  buildWordHint,
+  getInviteUrl,
+  renderQRCode,
+  setWakeLockActive
+});
+})();

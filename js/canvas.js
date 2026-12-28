@@ -1,11 +1,13 @@
-// Deterministic 900x900 Finger-Paint Canvas Engine
+// Deterministic 900x1200 Finger-Paint Canvas Engine
 // Strictly 6 Paint Colors + Warm Art Paper Eraser + Non-Recursive Scanline Flood Fill
+(() => {
+const FPP = (window.FPP = window.FPP || {});
 
-export const CANVAS_WIDTH = 900;
-export const CANVAS_HEIGHT = 1200;
-export const PAPER_COLOR = '#FFFDF7';
+const CANVAS_WIDTH = 900;
+const CANVAS_HEIGHT = 1200;
+const PAPER_COLOR = '#FFFDF7';
 
-export const PAINT_COLORS = [
+const PAINT_COLORS = [
   { id: 'black', name: 'Charcoal Black', hex: '#1E2229' },
   { id: 'red', name: 'Cherry Red', hex: '#E63946' },
   { id: 'yellow', name: 'Sunshine Yellow', hex: '#FFB703' },
@@ -14,7 +16,7 @@ export const PAINT_COLORS = [
   { id: 'brown', name: 'Cocoa Brown', hex: '#9C5221' }
 ];
 
-export const BRUSH_SIZES = [
+const BRUSH_SIZES = [
   { id: 'pinky', label: 'Pinky', size: 10 },
   { id: 'index', label: 'Index', size: 22 },
   { id: 'thumb', label: 'Thumb', size: 38 },
@@ -38,7 +40,7 @@ function clampY(val) {
 /**
  * Fast non-recursive scanline flood fill on a 900x1200 canvas context.
  */
-export function floodFill(ctx, startX, startY, hexColor) {
+function floodFill(ctx, startX, startY, hexColor) {
   const sx = clampX(startX);
   const sy = clampY(startY);
   const [fillR, fillG, fillB] = hexToRgb(hexColor);
@@ -132,7 +134,7 @@ export function floodFill(ctx, startX, startY, hexColor) {
   return true;
 }
 
-export function drawStrokeAction(ctx, action, alpha = 1) {
+function drawStrokeAction(ctx, action, alpha = 1) {
   const pts = action.points;
   if (!pts || pts.length === 0) return;
 
@@ -184,7 +186,7 @@ export function drawStrokeAction(ctx, action, alpha = 1) {
   ctx.restore();
 }
 
-export class FingerPaintCanvas {
+class FingerPaintCanvas {
   constructor(canvasEl, options = {}) {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext('2d', { willReadFrequently: true });
@@ -654,9 +656,9 @@ export class FingerPaintCanvas {
   }
 
   /**
-   * Captures a compact 3:4 PNG data URL (default 480x640) of the current drawing for the Museum Gallery.
+   * Captures a compact 3:4 JPEG data URL (default 360x480) for fast gallery sync over WebRTC & relays.
    */
-  exportThumbnail(maxWidth = 480) {
+  exportThumbnail(maxWidth = 360) {
     // Render cleanly without disappearing-ink fade so gallery preserves the artwork
     const w = maxWidth;
     const h = Math.round(maxWidth * (CANVAS_HEIGHT / CANVAS_WIDTH));
@@ -676,6 +678,18 @@ export class FingerPaintCanvas {
       tctx.drawImage(this.canvas, 0, 0, w, h);
     }
 
-    return temp.toDataURL('image/png');
+    return temp.toDataURL('image/jpeg', 0.82);
   }
 }
+
+Object.assign(FPP, {
+  CANVAS_WIDTH,
+  CANVAS_HEIGHT,
+  PAPER_COLOR,
+  PAINT_COLORS,
+  BRUSH_SIZES,
+  floodFill,
+  drawStrokeAction,
+  FingerPaintCanvas
+});
+})();

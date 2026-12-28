@@ -1,5 +1,7 @@
 // Curated drawable prompt bank across 14 single-topic categories (850+ unique prompts)
 // Format per compact tuple: [word, difficulty (1=Easy, 2=Medium, 3=Hard), kids (1=yes, 0=no)]
+(() => {
+const FPP = (window.FPP = window.FPP || {});
 
 const RAW_CATEGORIES = {
   'Animals': [
@@ -227,7 +229,7 @@ const RAW_CATEGORIES = {
 
 // Deduplicate case-insensitively while building exported WORD_BANK
 const seenWords = new Set();
-export const WORD_BANK = [];
+const WORD_BANK = [];
 
 for (const [category, items] of Object.entries(RAW_CATEGORIES)) {
   for (const [rawWord, difficulty, kids] of items) {
@@ -246,7 +248,7 @@ for (const [category, items] of Object.entries(RAW_CATEGORIES)) {
 
 const STORAGE_KEY = 'fpp_seen_words_v1';
 
-export class WordDeck {
+class WordDeck {
   constructor() {
     this.seen = this._loadSeen();
   }
@@ -330,3 +332,7 @@ export class WordDeck {
     }));
   }
 }
+
+FPP.WORD_BANK = WORD_BANK;
+FPP.WordDeck = WordDeck;
+})();
