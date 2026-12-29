@@ -260,14 +260,18 @@
                 <label class="field-label" for="set-rounds">Total Drawings</label>
                 <select id="set-rounds" class="select-input"></select>
               </div>
-              <div style="display:flex;align-items:flex-end;">
-                <span class="badge-pill" style="width:100%;justify-content:center;padding:10px 8px;">Up to 40 total turns</span>
+              <div>
+                <label class="field-label" for="set-hints">Letter Hints</label>
+                <select id="set-hints" class="select-input">
+                  <option value="off">Off</option>
+                  <option value="standard" selected>Normal (2 Clues)</option>
+                  <option value="extra">Extra (50% · 70% · 90%)</option>
+                </select>
               </div>
             </div>
             <div class="toggle-grid">
               <label id="wrap-set-steal" class="toggle-chip"><input id="set-steal" type="checkbox" checked><span>⚡ 15s Steal</span></label>
               <button id="btn-open-twists" class="toggle-chip twist-picker-btn" type="button"><span>🎲 Twists (<strong id="lbl-twists-count">24/24 · 50%</strong>) ▾</span></button>
-              <label class="toggle-chip"><input id="set-hints" type="checkbox" checked><span>🔤 Letter Hints</span></label>
               <label class="toggle-chip"><input id="set-kids" type="checkbox"><span>🧸 Kids Words</span></label>
             </div>
           </div>

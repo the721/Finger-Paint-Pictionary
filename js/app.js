@@ -860,7 +860,8 @@ function emitSettingsUpdate() {
       twistFrequency: hostTwistConfig.frequency,
       enabledTwists: [...hostTwistConfig.enabled],
       chaosEnabled: hostTwistConfig.frequency !== 'off' && hostTwistConfig.enabled.length > 0,
-      letterHints: $('set-hints').checked,
+      hintMode: $('set-hints').value,
+      letterHints: $('set-hints').value !== 'off',
       kidsOnly: $('set-kids').checked
     }
   });
@@ -1152,7 +1153,7 @@ function renderLobby(state) {
     hostTwistConfig.frequency = s.twistFrequency || (s.chaosEnabled ? 'half' : 'off');
     hostTwistConfig.enabled = sanitizeEnabledTwists(s.enabledTwists);
     updateTwistPickerLabels();
-    $('set-hints').checked = s.letterHints;
+    $('set-hints').value = s.hintMode || (s.letterHints ? 'standard' : 'off');
     $('set-kids').checked = s.kidsOnly;
     $('guest-settings-summary').classList.add('hidden');
   } else {
@@ -1166,6 +1167,13 @@ function renderLobby(state) {
       twistFreq === 'off' || twistCount === 0
         ? '🎲 Classic (No Twists)'
         : `🎲 Twists ${twistCount}/${ALL_TWIST_IDS.length} (${twistFreq === 'every' ? 'Every' : twistFreq === 'final' ? 'Final' : '50%'})`;
+    const hintMode = s.hintMode || (s.letterHints ? 'standard' : 'off');
+    const hintLabel =
+      hintMode === 'extra'
+        ? '🔤 Hints: Extra (50/70/90%)'
+        : hintMode === 'off'
+        ? '🔤 Hints: Off'
+        : '🔤 Hints: Normal';
     const pills = [
       isSolo ? '🎨 Solo (Drawer Scores)' : '👥 2 Teams',
       s.guessMode === 'typed' ? '⌨️ Type on Phones' : '🗣️ Shout Out Loud',
@@ -1174,6 +1182,7 @@ function renderLobby(state) {
       `🖼️ ${s.rounds} Drawing${s.rounds === 1 ? '' : 's'}`,
       !isSolo ? (s.stealEnabled ? '⚡ 15s Steal ON' : '⚡ No Steal') : null,
       twistLabel,
+      hintLabel,
       s.kidsOnly ? '🧸 Kids Words' : '🎨 All Words'
     ].filter(Boolean);
     for (const label of pills) {

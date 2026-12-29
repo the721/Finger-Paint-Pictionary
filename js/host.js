@@ -40,6 +40,7 @@ class HostEngine {
       chaosEnabled: true,
       twistFrequency: 'half', // 'off' | 'every' | 'half' | 'final'
       enabledTwists: [...ALL_TWIST_IDS],
+      hintMode: 'standard', // 'off' | 'standard' | 'extra'
       letterHints: true,
       kidsOnly: false
     };
@@ -146,6 +147,15 @@ class HostEngine {
           next.twistFrequency = validFreq.includes(next.twistFrequency) ? next.twistFrequency : 'half';
           next.enabledTwists = sanitizeEnabledTwists(next.enabledTwists);
           next.chaosEnabled = next.twistFrequency !== 'off' && next.enabledTwists.length > 0;
+          const validHintModes = ['off', 'standard', 'extra'];
+          if (validHintModes.includes(msg.settings?.hintMode)) {
+            next.hintMode = msg.settings.hintMode;
+          } else if (typeof msg.settings?.letterHints === 'boolean') {
+            next.hintMode = msg.settings.letterHints ? 'standard' : 'off';
+          } else if (!validHintModes.includes(next.hintMode)) {
+            next.hintMode = next.letterHints ? 'standard' : 'off';
+          }
+          next.letterHints = next.hintMode !== 'off';
           this.settings = next;
           this.broadcastState();
         }
@@ -578,12 +588,14 @@ class HostEngine {
       this.currentTurn.secondsLeft = Math.max(0, this.currentTurn.secondsLeft - 0.25);
 
       // Progressive letter hints during PAINTING
-      if (this.phase === 'PAINTING' && this.settings.letterHints && this.currentTurn.selected) {
-        this._maybeRevealLetterHint();
+      let hintRevealed = false;
+      const hintMode = this.settings.hintMode || (this.settings.letterHints ? 'standard' : 'off');
+      if (this.phase === 'PAINTING' && hintMode !== 'off' && this.currentTurn.selected) {
+        hintRevealed = this._maybeRevealLetterHint(hintMode);
       }
 
       const whole = Math.ceil(this.currentTurn.secondsLeft);
-      if (whole !== this._lastTickWholeSecond) {
+      if (whole !== this._lastTickWholeSecond || hintRevealed) {
         this._lastTickWholeSecond = whole;
         this.broadcastState();
       }
@@ -595,26 +607,44 @@ class HostEngine {
     }, 250);
   }
 
-  _maybeRevealLetterHint() {
+  _maybeRevealLetterHint(hintMode = 'standard') {
     const word = this.currentTurn.selected.word;
     const letterPositions = [];
     for (let i = 0; i < word.length; i++) {
       if (/[a-zA-Z0-9]/.test(word[i])) letterPositions.push(i);
     }
-    if (letterPositions.length < 4) return;
 
-    const elapsedRatio = 1 - this.currentTurn.secondsLeft / this.currentTurn.totalSeconds;
-    const maxReveals = Math.min(2, Math.floor(letterPositions.length / 3));
+    const totalSec = Math.max(1, this.currentTurn.totalSeconds || 1);
+    const elapsedRatio = 1 - this.currentTurn.secondsLeft / totalSec;
+    const eps = 1e-6;
     let desiredCount = 0;
-    if (elapsedRatio >= 0.72 && maxReveals >= 2) desiredCount = 2;
-    else if (elapsedRatio >= 0.48 && maxReveals >= 1) desiredCount = 1;
 
+    if (hintMode === 'extra') {
+      const len = letterPositions.length;
+      if (len < 3) return false;
+      const maxReveals = len === 3 ? 1 : len === 4 ? 2 : Math.min(len - 2, Math.max(3, Math.floor(len * 0.5)));
+      if (elapsedRatio + eps >= 0.90) {
+        desiredCount = Math.min(maxReveals, Math.max(3, Math.round(len * 0.50)));
+      } else if (elapsedRatio + eps >= 0.70) {
+        desiredCount = Math.min(maxReveals, Math.max(2, Math.round(len * 0.33)));
+      } else if (elapsedRatio + eps >= 0.50) {
+        desiredCount = Math.min(maxReveals, Math.max(1, Math.round(len * 0.17)));
+      }
+    } else {
+      if (letterPositions.length < 4) return false;
+      const maxReveals = Math.min(2, Math.floor(letterPositions.length / 3));
+      if (elapsedRatio + eps >= 0.72 && maxReveals >= 2) desiredCount = 2;
+      else if (elapsedRatio + eps >= 0.48 && maxReveals >= 1) desiredCount = 1;
+    }
+
+    const beforeLen = this.currentTurn.revealIndices.length;
     while (this.currentTurn.revealIndices.length < desiredCount) {
       const remaining = letterPositions.filter((idx) => !this.currentTurn.revealIndices.includes(idx));
       if (remaining.length === 0) break;
       const pick = remaining[Math.floor(Math.random() * remaining.length)];
       this.currentTurn.revealIndices.push(pick);
     }
+    return this.currentTurn.revealIndices.length > beforeLen;
   }
 
   _handleCanvasOp(connId, payload) {
