@@ -4,6 +4,7 @@
 const FPP = (window.FPP = window.FPP || {});
 const {
   WordDeck,
+  getCluesForWord,
   PAINT_COLORS,
   FingerPaintCanvas,
   evaluateGuess,
@@ -40,8 +41,8 @@ class HostEngine {
       chaosEnabled: true,
       twistFrequency: 'half', // 'off' | 'every' | 'half' | 'final'
       enabledTwists: [...ALL_TWIST_IDS],
-      hintMode: 'standard', // 'off' | 'standard' | 'extra'
       letterHints: true,
+      extraClues: false, // 1-word clues at 50%, 70%, and 90% elapsed time
       kidsOnly: false
     };
 
@@ -147,15 +148,8 @@ class HostEngine {
           next.twistFrequency = validFreq.includes(next.twistFrequency) ? next.twistFrequency : 'half';
           next.enabledTwists = sanitizeEnabledTwists(next.enabledTwists);
           next.chaosEnabled = next.twistFrequency !== 'off' && next.enabledTwists.length > 0;
-          const validHintModes = ['off', 'standard', 'extra'];
-          if (validHintModes.includes(msg.settings?.hintMode)) {
-            next.hintMode = msg.settings.hintMode;
-          } else if (typeof msg.settings?.letterHints === 'boolean') {
-            next.hintMode = msg.settings.letterHints ? 'standard' : 'off';
-          } else if (!validHintModes.includes(next.hintMode)) {
-            next.hintMode = next.letterHints ? 'standard' : 'off';
-          }
-          next.letterHints = next.hintMode !== 'off';
+          next.letterHints = Boolean(next.letterHints);
+          next.extraClues = Boolean(next.extraClues);
           this.settings = next;
           this.broadcastState();
         }
@@ -505,6 +499,8 @@ class HostEngine {
       selected: null,
       twist,
       revealIndices: [],
+      clueList: [],
+      revealedClues: [],
       startedAt: null,
       secondsLeft: pickSec > 0 ? pickSec : null,
       totalSeconds: pickSec > 0 ? pickSec : null,
@@ -562,6 +558,8 @@ class HostEngine {
     this.currentTurn.totalSeconds = this.settings.turnSeconds;
     this.currentTurn.secondsLeft = this.settings.turnSeconds;
     this.currentTurn.revealIndices = [];
+    this.currentTurn.clueList = typeof getCluesForWord === 'function' ? getCluesForWord(chosen.word) : [];
+    this.currentTurn.revealedClues = [];
 
     const artist = this.players.get(this.currentTurn.artistId);
     if (artist) {
@@ -587,15 +585,20 @@ class HostEngine {
       if (this.paused || !this.currentTurn) return;
       this.currentTurn.secondsLeft = Math.max(0, this.currentTurn.secondsLeft - 0.25);
 
-      // Progressive letter hints during PAINTING
+      // Independent progressive letter hints (48%/72%) + single-word clues (50%/70%/90%) during PAINTING
       let hintRevealed = false;
-      const hintMode = this.settings.hintMode || (this.settings.letterHints ? 'standard' : 'off');
-      if (this.phase === 'PAINTING' && hintMode !== 'off' && this.currentTurn.selected) {
-        hintRevealed = this._maybeRevealLetterHint(hintMode);
+      let clueRevealed = false;
+      if (this.phase === 'PAINTING' && this.currentTurn.selected) {
+        if (this.settings.letterHints) {
+          hintRevealed = this._maybeRevealLetterHint();
+        }
+        if (this.settings.extraClues) {
+          clueRevealed = this._maybeRevealWordClue();
+        }
       }
 
       const whole = Math.ceil(this.currentTurn.secondsLeft);
-      if (whole !== this._lastTickWholeSecond || hintRevealed) {
+      if (whole !== this._lastTickWholeSecond || hintRevealed || clueRevealed) {
         this._lastTickWholeSecond = whole;
         this.broadcastState();
       }
@@ -607,35 +610,21 @@ class HostEngine {
     }, 250);
   }
 
-  _maybeRevealLetterHint(hintMode = 'standard') {
+  _maybeRevealLetterHint() {
     const word = this.currentTurn.selected.word;
     const letterPositions = [];
     for (let i = 0; i < word.length; i++) {
       if (/[a-zA-Z0-9]/.test(word[i])) letterPositions.push(i);
     }
+    if (letterPositions.length < 4) return false;
 
     const totalSec = Math.max(1, this.currentTurn.totalSeconds || 1);
     const elapsedRatio = 1 - this.currentTurn.secondsLeft / totalSec;
     const eps = 1e-6;
+    const maxReveals = Math.min(2, Math.floor(letterPositions.length / 3));
     let desiredCount = 0;
-
-    if (hintMode === 'extra') {
-      const len = letterPositions.length;
-      if (len < 3) return false;
-      const maxReveals = len === 3 ? 1 : len === 4 ? 2 : Math.min(len - 2, Math.max(3, Math.floor(len * 0.5)));
-      if (elapsedRatio + eps >= 0.90) {
-        desiredCount = Math.min(maxReveals, Math.max(3, Math.round(len * 0.50)));
-      } else if (elapsedRatio + eps >= 0.70) {
-        desiredCount = Math.min(maxReveals, Math.max(2, Math.round(len * 0.33)));
-      } else if (elapsedRatio + eps >= 0.50) {
-        desiredCount = Math.min(maxReveals, Math.max(1, Math.round(len * 0.17)));
-      }
-    } else {
-      if (letterPositions.length < 4) return false;
-      const maxReveals = Math.min(2, Math.floor(letterPositions.length / 3));
-      if (elapsedRatio + eps >= 0.72 && maxReveals >= 2) desiredCount = 2;
-      else if (elapsedRatio + eps >= 0.48 && maxReveals >= 1) desiredCount = 1;
-    }
+    if (elapsedRatio + eps >= 0.72 && maxReveals >= 2) desiredCount = 2;
+    else if (elapsedRatio + eps >= 0.48 && maxReveals >= 1) desiredCount = 1;
 
     const beforeLen = this.currentTurn.revealIndices.length;
     while (this.currentTurn.revealIndices.length < desiredCount) {
@@ -645,6 +634,26 @@ class HostEngine {
       this.currentTurn.revealIndices.push(pick);
     }
     return this.currentTurn.revealIndices.length > beforeLen;
+  }
+
+  _maybeRevealWordClue() {
+    const all = this.currentTurn.clueList;
+    if (!Array.isArray(all) || all.length === 0) return false;
+
+    const totalSec = Math.max(1, this.currentTurn.totalSeconds || 1);
+    const elapsedRatio = 1 - this.currentTurn.secondsLeft / totalSec;
+    const eps = 1e-6;
+
+    let desiredCount = 0;
+    if (elapsedRatio + eps >= 0.90) desiredCount = Math.min(3, all.length);
+    else if (elapsedRatio + eps >= 0.70) desiredCount = Math.min(2, all.length);
+    else if (elapsedRatio + eps >= 0.50) desiredCount = Math.min(1, all.length);
+
+    if (desiredCount > this.currentTurn.revealedClues.length) {
+      this.currentTurn.revealedClues = all.slice(0, desiredCount);
+      return true;
+    }
+    return false;
   }
 
   _handleCanvasOp(connId, payload) {
@@ -975,6 +984,7 @@ class HostEngine {
             : buildWordHint(selected.word, turn.revealIndices)
           : '',
         wordLength: selected ? selected.word.replace(/\s+/g, '').length : 0,
+        revealedClues: Array.isArray(turn.revealedClues) ? [...turn.revealedClues] : [],
         revealedWord: revealWordNow && selected ? selected.word : null,
         winnerTeam: turn.winnerTeam,
         winnerPlayerId: turn.winnerPlayerId || null,

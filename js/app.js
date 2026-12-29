@@ -104,6 +104,7 @@ let wordHiddenByArtist = false;
 let lastPhase = null;
 let lastTimerWhole = null;
 let lastTurnKey = null;
+let lastClueCount = 0;
 let joinPreferredTeam = '';
 let receivedGallery = [];
 let pendingWordChoices = null; // { turnNumber, choices }
@@ -624,6 +625,7 @@ function teardownMultiplayer() {
   lastPhase = null;
   lastTimerWhole = null;
   lastTurnKey = null;
+  lastClueCount = 0;
   lastDrawerQRCode = null;
   lastDrawerPlayersSig = '';
   receivedGallery = [];
@@ -804,6 +806,15 @@ function attachClientTransport(transport) {
         mySecretPoints = msg.points;
         wordHiddenByArtist = false;
         updatePhoneStatusStrip();
+
+  // Single-word clues bar (50% / 70% / 90%) — hidden until first clue unlocks
+  const clues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
+  const showClues = Boolean((state.phase === 'PAINTING' || state.phase === 'STEAL') && clues.length > 0);
+  if (showClues && clues.length > lastClueCount) {
+    sound.playPop();
+  }
+  lastClueCount = showClues ? clues.length : 0;
+  renderPhoneClueBar(showClues ? clues : []);
         break;
       case 'GUESS_FEEDBACK':
         if (msg.status === 'close') {
@@ -860,14 +871,14 @@ function emitSettingsUpdate() {
       twistFrequency: hostTwistConfig.frequency,
       enabledTwists: [...hostTwistConfig.enabled],
       chaosEnabled: hostTwistConfig.frequency !== 'off' && hostTwistConfig.enabled.length > 0,
-      hintMode: $('set-hints').value,
-      letterHints: $('set-hints').value !== 'off',
+      letterHints: $('set-hints').checked,
+      extraClues: $('set-extra-clues').value === 'on',
       kidsOnly: $('set-kids').checked
     }
   });
 }
 
-['set-game-mode', 'set-guess-mode', 'set-turn-seconds', 'set-pick-seconds', 'set-rounds', 'set-steal', 'set-hints', 'set-kids'].forEach((id) => {
+['set-game-mode', 'set-guess-mode', 'set-turn-seconds', 'set-pick-seconds', 'set-rounds', 'set-extra-clues', 'set-steal', 'set-hints', 'set-kids'].forEach((id) => {
   $(id).addEventListener('change', emitSettingsUpdate);
 });
 
@@ -979,6 +990,15 @@ $('btn-verbal-pass').addEventListener('click', () => {
 $('btn-toggle-word-hide').addEventListener('click', () => {
   wordHiddenByArtist = !wordHiddenByArtist;
   updatePhoneStatusStrip();
+
+  // Single-word clues bar (50% / 70% / 90%) — hidden until first clue unlocks
+  const clues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
+  const showClues = Boolean((state.phase === 'PAINTING' || state.phase === 'STEAL') && clues.length > 0);
+  if (showClues && clues.length > lastClueCount) {
+    sound.playPop();
+  }
+  lastClueCount = showClues ? clues.length : 0;
+  renderPhoneClueBar(showClues ? clues : []);
 });
 
 $('btn-play-again').addEventListener('click', () => {
@@ -1022,6 +1042,7 @@ function handleRoomState(state) {
   const turnKey = state.turn ? `${state.turnNumber || state.round}_${state.turn.artistId}_${state.turn.team}` : null;
   if (turnKey !== lastTurnKey) {
     lastTurnKey = turnKey;
+    lastClueCount = 0;
     mySecretWord = null;
     mySecretPoints = 0;
     wordHiddenByArtist = false;
@@ -1071,6 +1092,7 @@ function handleRoomState(state) {
     paintCanvas.setInteractive(false);
     paintCanvas.setTwistRules({});
     twistFx.configure(null, false);
+    renderPhoneClueBar([]);
     showView('lobby');
     renderLobby(state);
     return;
@@ -1080,6 +1102,7 @@ function handleRoomState(state) {
     paintCanvas.setInteractive(false);
     paintCanvas.setTwistRules({});
     twistFx.configure(null, false);
+    renderPhoneClueBar([]);
     showView('gallery');
     renderGalleryView(
       state.scores,
@@ -1153,7 +1176,8 @@ function renderLobby(state) {
     hostTwistConfig.frequency = s.twistFrequency || (s.chaosEnabled ? 'half' : 'off');
     hostTwistConfig.enabled = sanitizeEnabledTwists(s.enabledTwists);
     updateTwistPickerLabels();
-    $('set-hints').value = s.hintMode || (s.letterHints ? 'standard' : 'off');
+    $('set-hints').checked = Boolean(s.letterHints);
+    $('set-extra-clues').value = s.extraClues ? 'on' : 'off';
     $('set-kids').checked = s.kidsOnly;
     $('guest-settings-summary').classList.add('hidden');
   } else {
@@ -1167,13 +1191,6 @@ function renderLobby(state) {
       twistFreq === 'off' || twistCount === 0
         ? '🎲 Classic (No Twists)'
         : `🎲 Twists ${twistCount}/${ALL_TWIST_IDS.length} (${twistFreq === 'every' ? 'Every' : twistFreq === 'final' ? 'Final' : '50%'})`;
-    const hintMode = s.hintMode || (s.letterHints ? 'standard' : 'off');
-    const hintLabel =
-      hintMode === 'extra'
-        ? '🔤 Hints: Extra (50/70/90%)'
-        : hintMode === 'off'
-        ? '🔤 Hints: Off'
-        : '🔤 Hints: Normal';
     const pills = [
       isSolo ? '🎨 Solo (Drawer Scores)' : '👥 2 Teams',
       s.guessMode === 'typed' ? '⌨️ Type on Phones' : '🗣️ Shout Out Loud',
@@ -1182,7 +1199,8 @@ function renderLobby(state) {
       `🖼️ ${s.rounds} Drawing${s.rounds === 1 ? '' : 's'}`,
       !isSolo ? (s.stealEnabled ? '⚡ 15s Steal ON' : '⚡ No Steal') : null,
       twistLabel,
-      hintLabel,
+      s.letterHints ? '🔤 Letter Hints' : null,
+      s.extraClues ? '💡 Word Clues (50/70/90%)' : null,
       s.kidsOnly ? '🧸 Kids Words' : '🎨 All Words'
     ].filter(Boolean);
     for (const label of pills) {
@@ -1245,6 +1263,15 @@ function renderActiveGame(state) {
   );
 
   updatePhoneStatusStrip();
+
+  // Single-word clues bar (50% / 70% / 90%) — hidden until first clue unlocks
+  const clues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
+  const showClues = Boolean((state.phase === 'PAINTING' || state.phase === 'STEAL') && clues.length > 0);
+  if (showClues && clues.length > lastClueCount) {
+    sound.playPop();
+  }
+  lastClueCount = showClues ? clues.length : 0;
+  renderPhoneClueBar(showClues ? clues : []);
 
   // Overlays
   $('overlay-passplay-gate').classList.add('hidden');
@@ -1350,6 +1377,25 @@ function renderActiveGame(state) {
     renderHostDrawer();
   }
   requestAnimationFrame(fitCanvasToStage);
+}
+
+function renderPhoneClueBar(clues) {
+  const bar = $('phone-clue-bar');
+  const chips = $('phone-clue-chips');
+  if (!clues || clues.length === 0) {
+    bar.classList.add('hidden');
+    chips.textContent = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  chips.textContent = '';
+  const pctLabels = ['50%', '70%', '90%'];
+  clues.forEach((word, idx) => {
+    const chip = document.createElement('span');
+    chip.className = 'clue-chip';
+    chip.textContent = `${pctLabels[idx] || ''} ${String(word)}`.trim();
+    chips.appendChild(chip);
+  });
 }
 
 function updatePhoneStatusStrip() {
@@ -1473,6 +1519,23 @@ function renderSpectatorPanel(state) {
   $('spec-category').textContent = turn?.category || 'Getting Ready';
   $('spec-artist-label').textContent = turn ? `🎨 Artist: ${turn.artistName}` : '—';
   $('spec-word-tiles').textContent = turn?.wordPattern || '_ _ _ _ _';
+
+  const specCluesEl = $('spec-word-clues');
+  const specClues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
+  if ((state.phase === 'PAINTING' || state.phase === 'STEAL') && specClues.length > 0) {
+    specCluesEl.classList.remove('hidden');
+    specCluesEl.textContent = '';
+    const pctLabels = ['50%', '70%', '90%'];
+    specClues.forEach((word, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'spec-clue-chip';
+      chip.textContent = `💡 ${pctLabels[idx] || ''} ${String(word)}`.trim();
+      specCluesEl.appendChild(chip);
+    });
+  } else {
+    specCluesEl.classList.add('hidden');
+    specCluesEl.textContent = '';
+  }
 
   $('spec-scores-grid').classList.toggle('hidden', isSolo);
   $('spec-solo-board').classList.toggle('hidden', !isSolo);
@@ -1827,6 +1890,7 @@ class PassAndPlayController {
     $('top-score-blue').classList.remove('hidden');
     $('top-solo-me').classList.add('hidden');
     $('top-solo-lead').classList.add('hidden');
+    renderPhoneClueBar([]);
 
     this.config = config;
     this.scores = { red: 0, blue: 0 };

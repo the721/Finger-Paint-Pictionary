@@ -803,6 +803,65 @@ html, body {
   cursor: pointer;
 }
 
+/* Progressive Single-Word Clues Bar (50% / 70% / 90%) */
+.clue-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: #FFF4D4;
+  border-bottom: 2px solid var(--ink);
+  overflow-x: auto;
+}
+
+.clue-bar-label {
+  flex-shrink: 0;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.clue-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.clue-chip {
+  flex-shrink: 0;
+  background: #FFFFFF;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+  box-shadow: 0 1.5px 0 var(--ink);
+}
+
+.spec-word-clues {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.spec-clue-chip {
+  background: var(--amber-soft);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
 .game-stage {
   flex: 1;
   min-height: 0;
@@ -1183,6 +1242,7 @@ html, body {
 
 body[data-mode="spectator"] #player-topbar,
 body[data-mode="spectator"] #player-status-strip,
+body[data-mode="spectator"] #phone-clue-bar,
 body[data-mode="spectator"] #player-bottom-controls {
   display: none !important;
 }

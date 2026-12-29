@@ -261,17 +261,17 @@
                 <select id="set-rounds" class="select-input"></select>
               </div>
               <div>
-                <label class="field-label" for="set-hints">Letter Hints</label>
-                <select id="set-hints" class="select-input">
-                  <option value="off">Off</option>
-                  <option value="standard" selected>Normal (2 Clues)</option>
-                  <option value="extra">Extra (50% · 70% · 90%)</option>
+                <label class="field-label" for="set-extra-clues">Extra Word Clues</label>
+                <select id="set-extra-clues" class="select-input">
+                  <option value="off" selected>Off</option>
+                  <option value="on">On (50% · 70% · 90%)</option>
                 </select>
               </div>
             </div>
             <div class="toggle-grid">
               <label id="wrap-set-steal" class="toggle-chip"><input id="set-steal" type="checkbox" checked><span>⚡ 15s Steal</span></label>
               <button id="btn-open-twists" class="toggle-chip twist-picker-btn" type="button"><span>🎲 Twists (<strong id="lbl-twists-count">24/24 · 50%</strong>) ▾</span></button>
+              <label class="toggle-chip"><input id="set-hints" type="checkbox" checked><span>🔤 Letter Hints</span></label>
               <label class="toggle-chip"><input id="set-kids" type="checkbox"><span>🧸 Kids Words</span></label>
             </div>
           </div>
@@ -333,6 +333,12 @@
       </div>
     </div>
 
+    <!-- Progressive Single-Word Clues Bar (50% · 70% · 90%, hidden until first clue unlocks) -->
+    <div id="phone-clue-bar" class="clue-bar hidden" aria-live="polite">
+      <span class="clue-bar-label">💡 Clues</span>
+      <div id="phone-clue-chips" class="clue-chips"></div>
+    </div>
+
     <!-- Main Split Stage (Full-height Canvas on Phones; Left Dashboard + Right Easel on iPad Spectator) -->
     <div class="game-stage">
       <!-- iPad / TV Spectator Sidebar -->
@@ -362,6 +368,7 @@
             <span id="spec-artist-label">🎨 Artist: —</span>
           </div>
           <div id="spec-word-tiles" class="spec-word-tiles">_ _ _ _ _</div>
+          <div id="spec-word-clues" class="spec-word-clues hidden"></div>
         </div>
 
         <div id="spec-scores-grid" class="spec-scores-grid">
@@ -598,6 +605,7 @@
   </div>
 
   <script src="./js/words.js"></script>
+  <script src="./js/clues.js"></script>
   <script src="./js/audio.js"></script>
   <script src="./js/utils.js"></script>
   <script src="./js/canvas.js"></script>
