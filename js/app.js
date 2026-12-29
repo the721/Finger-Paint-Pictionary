@@ -15,7 +15,13 @@ const {
   HostNetwork,
   ClientNetwork,
   HostEngine,
-  CHAOS_TWISTS
+  TWIST_LIST,
+  ALL_TWIST_IDS,
+  MILD_TWIST_IDS,
+  WILD_TWIST_IDS,
+  sanitizeEnabledTwists,
+  pickTwistForTurn,
+  TwistFxOverlay
 } = FPP;
 
 // Register PWA Service Worker (skip on local file:// to prevent browser error)
@@ -100,7 +106,22 @@ let lastTimerWhole = null;
 let lastTurnKey = null;
 let joinPreferredTeam = '';
 let receivedGallery = [];
+let pendingWordChoices = null; // { turnNumber, choices }
 let lastHostOnlineStatus = { online: false, peerUp: false, relayUp: false };
+let lastDrawerQRCode = null;
+let lastDrawerPlayersSig = '';
+
+// Selectable Twists State (Multiplayer Host & Pass & Play)
+const hostTwistConfig = { frequency: 'half', enabled: [...ALL_TWIST_IDS] };
+const ppTwistConfig = { frequency: 'half', enabled: [...ALL_TWIST_IDS] };
+let twistsModalTarget = 'host'; // 'host' | 'passplay'
+
+function isSafeImageDataUrl(url) {
+  return typeof url === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=\s]+$/i.test(url);
+}
+
+// Artist-only FX Overlay (Beach Balls, Spotlight, Blind Draw, Offset Reticle, Spinning Easel)
+const twistFx = new TwistFxOverlay($('fx-overlay'), $('easel-surface'));
 
 // Canvas Setup
 const paintCanvas = new FingerPaintCanvas($('paint-canvas'), {
@@ -120,7 +141,29 @@ const paintCanvas = new FingerPaintCanvas($('paint-canvas'), {
     } else {
       pill.classList.add('hidden');
     }
-  }
+  },
+  onToolStateChange: () => {
+    syncToolButtonsUI();
+  },
+  onFxPointer: (rawPt, down) => {
+    twistFx.updatePointer(rawPt.x, rawPt.y, down);
+  },
+  onFxStrokeStart: (rawPt) => {
+    twistFx.onStrokeStart(rawPt);
+  },
+  onFxStrokeEnd: () => {
+    twistFx.onStrokeEnd();
+  },
+  onFxPreviewLine: (line) => {
+    twistFx.setPreviewLine(line);
+  },
+  onFxDelayedGhost: (pt, color, size) => {
+    twistFx.addDelayedGhost(pt.x, pt.y, color, size);
+  },
+  onFxClearGhosts: () => {
+    twistFx.clearDelayedGhosts();
+  },
+  getSurfaceTransform: () => twistFx.getSurfaceTransform()
 });
 
 function fitCanvasToStage() {
@@ -149,20 +192,12 @@ if (typeof ResizeObserver !== 'undefined') {
   }
 }
 
-function setColorPopoverOpen(open) {
-  const popover = $('paint-palette-popover');
-  const toggleBtn = $('btn-color-toggle');
-  if (!popover || !toggleBtn) return;
-  const shouldOpen = Boolean(open);
-  popover.classList.toggle('hidden', !shouldOpen);
-  toggleBtn.classList.toggle('active', shouldOpen);
-  toggleBtn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
-}
-
-// Build strictly 6 glossy Finger-Paint Pots + 4 Brush Size Buttons
+// Build strictly 6 glossy Finger-Paint Pots (vertical rail over bottom-left canvas) + 4 Brush Size Buttons
 function initPaintPalette() {
   const potsRow = $('paint-pots-row');
   potsRow.innerHTML = '';
+  // Prevent tapping/dragging on the floating vertical color rail from painting on the canvas behind it
+  potsRow.addEventListener('pointerdown', (e) => e.stopPropagation());
   PAINT_COLORS.forEach((c, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -171,7 +206,9 @@ function initPaintPalette() {
     btn.dataset.color = c.hex;
     btn.setAttribute('aria-label', c.name);
     btn.title = c.name;
-    btn.addEventListener('click', () => {
+    btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       if (btn.classList.contains('locked')) {
         showToast('🔒 Locked by 2-Color Mystery twist!');
         return;
@@ -181,8 +218,7 @@ function initPaintPalette() {
       if (paintCanvas.tool === 'eraser') {
         paintCanvas.setTool('brush');
       }
-      syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
-      setColorPopoverOpen(false);
+      syncToolButtonsUI();
     });
     potsRow.appendChild(btn);
   });
@@ -203,18 +239,27 @@ function initPaintPalette() {
     dot.style.height = `${visualPx}px`;
     btn.appendChild(dot);
     btn.addEventListener('click', () => {
+      if (paintCanvas.lockedBrushSize !== null && paintCanvas.lockedBrushSize !== b.size) {
+        showToast('🔒 Brush size locked by active twist!');
+        return;
+      }
       sound.playPop();
       paintCanvas.setBrushSize(b.size);
       if (paintCanvas.tool === 'fill') {
         paintCanvas.setTool('brush');
       }
-      syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
+      syncToolButtonsUI();
     });
     sizesGroup.appendChild(btn);
   });
 }
 
-function syncToolButtonsUI(allowedColors = null, disableFill = false) {
+function syncToolButtonsUI() {
+  const allowedColors = paintCanvas.allowedColors;
+  const disableFill = paintCanvas.disableFill;
+  const disableUndoEraser = paintCanvas.disableUndoEraser;
+  const lockedSize = paintCanvas.lockedBrushSize;
+
   document.querySelectorAll('.paint-pot').forEach((btn) => {
     const hex = btn.dataset.color;
     const locked = Array.isArray(allowedColors) && !allowedColors.includes(hex);
@@ -222,58 +267,247 @@ function syncToolButtonsUI(allowedColors = null, disableFill = false) {
     btn.classList.toggle('active', !locked && paintCanvas.tool !== 'eraser' && paintCanvas.color === hex);
   });
 
-  const swatch = $('color-toggle-swatch');
-  const toggleBtn = $('btn-color-toggle');
-  if (swatch) {
-    swatch.style.backgroundColor = paintCanvas.color;
-  }
-  if (toggleBtn) {
-    toggleBtn.classList.toggle('eraser-mode', paintCanvas.tool === 'eraser');
-  }
-
   document.querySelectorAll('.size-btn').forEach((btn) => {
-    btn.classList.toggle('active', Number(btn.dataset.size) === paintCanvas.brushSize);
+    const sz = Number(btn.dataset.size);
+    btn.disabled = lockedSize !== null && lockedSize !== sz;
+    btn.classList.toggle('active', sz === paintCanvas.brushSize);
   });
 
   const fillBtn = $('tool-fill');
   fillBtn.disabled = Boolean(disableFill);
   fillBtn.classList.toggle('active', !disableFill && paintCanvas.tool === 'fill');
-  $('tool-eraser').classList.toggle('active', paintCanvas.tool === 'eraser');
+
+  const eraserBtn = $('tool-eraser');
+  eraserBtn.disabled = Boolean(disableUndoEraser);
+  eraserBtn.classList.toggle('active', !disableUndoEraser && paintCanvas.tool === 'eraser');
+
+  $('tool-undo').disabled = Boolean(disableUndoEraser);
+  $('tool-clear').disabled = Boolean(disableUndoEraser);
 }
 
 initPaintPalette();
 syncToolButtonsUI();
 
-$('btn-color-toggle').addEventListener('click', () => {
-  sound.playPop();
-  const isClosed = $('paint-palette-popover').classList.contains('hidden');
-  setColorPopoverOpen(isClosed);
+// ============================================================
+// SELECTABLE TWISTS MODAL (24 Twists + Frequency + Presets)
+// ============================================================
+
+function formatTwistButtonSummary(cfg) {
+  const count = cfg.enabled.length;
+  const total = ALL_TWIST_IDS.length;
+  if (cfg.frequency === 'off' || count === 0) return 'Off';
+  const freqLabel = cfg.frequency === 'every' ? 'Every' : cfg.frequency === 'final' ? 'Final' : '50%';
+  return `${count}/${total} · ${freqLabel}`;
+}
+
+function updateTwistPickerLabels() {
+  $('lbl-twists-count').textContent = formatTwistButtonSummary(hostTwistConfig);
+  $('lbl-pp-twists-count').textContent = formatTwistButtonSummary(ppTwistConfig);
+}
+
+function getActiveTwistModalConfig() {
+  return twistsModalTarget === 'passplay' ? ppTwistConfig : hostTwistConfig;
+}
+
+function commitTwistModalConfig() {
+  updateTwistPickerLabels();
+  if (twistsModalTarget === 'host' && isHost) {
+    emitSettingsUpdate();
+  }
+}
+
+function renderTwistsModal() {
+  const cfg = getActiveTwistModalConfig();
+  const selectedSet = new Set(cfg.enabled);
+  const isPassPlayModal = twistsModalTarget === 'passplay';
+  const isSoloLobby = !isPassPlayModal && Boolean(roomState && roomState.settings?.gameMode === 'solo');
+  const isSoloOrPP = isPassPlayModal || isSoloLobby;
+
+  $('twists-selected-badge').textContent =
+    cfg.frequency === 'off'
+      ? `Twists OFF (${cfg.enabled.length} / ${ALL_TWIST_IDS.length} checked)`
+      : `${cfg.enabled.length} / ${ALL_TWIST_IDS.length} selected`;
+
+  document.querySelectorAll('[data-twist-freq]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.twistFreq === cfg.frequency);
+  });
+
+  const grid = $('twists-option-grid');
+  grid.innerHTML = '';
+
+  for (const twist of TWIST_LIST) {
+    const isChecked = selectedSet.has(twist.id);
+    const label = document.createElement('label');
+    const unavailableTeams = Boolean(twist.teamsOnly && isSoloOrPP);
+    const unavailablePP = Boolean(twist.multiplayerOnly && isPassPlayModal);
+    const unavailable = unavailableTeams || unavailablePP;
+    label.className = 'twist-option-card' + (isChecked ? ' selected' : '') + (unavailable ? ' dimmed' : '');
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = isChecked;
+    cb.dataset.twistId = twist.id;
+    cb.addEventListener('change', () => {
+      const activeCfg = getActiveTwistModalConfig();
+      const set = new Set(activeCfg.enabled);
+      if (cb.checked) set.add(twist.id);
+      else set.delete(twist.id);
+      activeCfg.enabled = ALL_TWIST_IDS.filter((id) => set.has(id));
+      label.classList.toggle('selected', cb.checked);
+      if (cb.checked && activeCfg.frequency === 'off') {
+        activeCfg.frequency = 'half';
+        document.querySelectorAll('[data-twist-freq]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.twistFreq === activeCfg.frequency);
+        });
+      }
+      $('twists-selected-badge').textContent =
+        activeCfg.frequency === 'off'
+          ? `Twists OFF (${activeCfg.enabled.length} / ${ALL_TWIST_IDS.length} checked)`
+          : `${activeCfg.enabled.length} / ${ALL_TWIST_IDS.length} selected`;
+      commitTwistModalConfig();
+    });
+
+    const body = document.createElement('div');
+    body.className = 'twist-option-body';
+    const top = document.createElement('div');
+    top.className = 'twist-option-top';
+    const name = document.createElement('span');
+    name.className = 'twist-option-name';
+    name.textContent = `${twist.emoji} ${twist.label}`;
+    const pts = document.createElement('span');
+    pts.className = 'twist-option-pts';
+    pts.textContent = twist.multiplier ? `${twist.multiplier}×` : `+${twist.bonusPoints}`;
+    top.appendChild(name);
+    top.appendChild(pts);
+
+    const desc = document.createElement('small');
+    desc.className = 'twist-option-desc';
+    desc.textContent = unavailableTeams
+      ? `${twist.description} (2 Teams online only)`
+      : unavailablePP
+      ? `${twist.description} (Multiplayer only)`
+      : twist.description;
+
+    body.appendChild(top);
+    body.appendChild(desc);
+    label.appendChild(cb);
+    label.appendChild(body);
+    grid.appendChild(label);
+  }
+}
+
+function openTwistsModal(target) {
+  twistsModalTarget = target;
+  renderTwistsModal();
+  $('twists-modal-backdrop').classList.remove('hidden');
+}
+
+$('btn-open-twists').addEventListener('click', () => openTwistsModal('host'));
+$('btn-pp-open-twists').addEventListener('click', () => openTwistsModal('passplay'));
+$('btn-close-twists').addEventListener('click', () => $('twists-modal-backdrop').classList.add('hidden'));
+$('twists-modal-backdrop').addEventListener('click', (e) => {
+  if (e.target === $('twists-modal-backdrop')) {
+    $('twists-modal-backdrop').classList.add('hidden');
+  }
 });
 
-$('paint-canvas').addEventListener('pointerdown', () => {
-  setColorPopoverOpen(false);
+document.querySelectorAll('[data-twist-freq]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const cfg = getActiveTwistModalConfig();
+    cfg.frequency = btn.dataset.twistFreq || 'half';
+    renderTwistsModal();
+    commitTwistModalConfig();
+  });
 });
+
+$('btn-twists-all').addEventListener('click', () => {
+  const cfg = getActiveTwistModalConfig();
+  cfg.enabled = [...ALL_TWIST_IDS];
+  if (cfg.frequency === 'off') cfg.frequency = 'half';
+  renderTwistsModal();
+  commitTwistModalConfig();
+});
+
+$('btn-twists-none').addEventListener('click', () => {
+  const cfg = getActiveTwistModalConfig();
+  cfg.enabled = [];
+  renderTwistsModal();
+  commitTwistModalConfig();
+});
+
+$('btn-twists-mild').addEventListener('click', () => {
+  const cfg = getActiveTwistModalConfig();
+  cfg.enabled = [...MILD_TWIST_IDS];
+  if (cfg.frequency === 'off') cfg.frequency = 'half';
+  renderTwistsModal();
+  commitTwistModalConfig();
+});
+
+$('btn-twists-wild').addEventListener('click', () => {
+  const cfg = getActiveTwistModalConfig();
+  cfg.enabled = [...WILD_TWIST_IDS];
+  if (cfg.frequency === 'off') cfg.frequency = 'half';
+  renderTwistsModal();
+  commitTwistModalConfig();
+});
+
+updateTwistPickerLabels();
+
+// Populate Total Drawings selectors (5, 7, 10, 20, 30, 40 total drawings)
+function initDrawingCountSelects() {
+  const presets = [5, 7, 10, 20, 30, 40];
+  const fillSelect = (id, defaultVal) => {
+    const sel = $(id);
+    if (!sel) return;
+    sel.innerHTML = '';
+    for (const n of presets) {
+      const opt = document.createElement('option');
+      opt.value = String(n);
+      opt.textContent = `${n} Drawings`;
+      if (n === defaultVal) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  };
+  fillSelect('set-rounds', 10);
+  fillSelect('pp-rounds', 10);
+}
+initDrawingCountSelects();
 
 $('tool-fill').addEventListener('click', () => {
+  if (paintCanvas.disableFill) {
+    showToast('🔒 Fill bucket locked by active twist!');
+    return;
+  }
   sound.playPop();
   paintCanvas.setTool(paintCanvas.tool === 'fill' ? 'brush' : 'fill');
-  syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
+  syncToolButtonsUI();
 });
 
 $('tool-eraser').addEventListener('click', () => {
+  if (paintCanvas.disableUndoEraser) {
+    showToast('🚫 Eraser locked by No Undo / No Eraser twist!');
+    return;
+  }
   sound.playPop();
   paintCanvas.setTool(paintCanvas.tool === 'eraser' ? 'brush' : 'eraser');
-  setColorPopoverOpen(false);
-  syncToolButtonsUI(paintCanvas.allowedColors, paintCanvas.maxStrokes !== null);
+  syncToolButtonsUI();
 });
 
 $('tool-undo').addEventListener('click', () => {
+  if (paintCanvas.disableUndoEraser) {
+    showToast('🚫 Undo locked by No Undo / No Eraser twist!');
+    return;
+  }
   if (paintCanvas.undoLocal()) {
     sound.playPop();
   }
 });
 
 $('tool-clear').addEventListener('click', () => {
+  if (paintCanvas.disableUndoEraser) {
+    showToast('🚫 Clear locked by No Undo / No Eraser twist!');
+    return;
+  }
   if (paintCanvas.clearLocal()) {
     sound.playPop();
   }
@@ -384,10 +618,24 @@ function teardownMultiplayer() {
   isHost = false;
   myRole = 'player';
   mySecretWord = null;
+  mySecretPoints = 0;
+  wordHiddenByArtist = false;
+  pendingWordChoices = null;
+  lastPhase = null;
+  lastTimerWhole = null;
+  lastTurnKey = null;
+  lastDrawerQRCode = null;
+  lastDrawerPlayersSig = '';
   receivedGallery = [];
   lastHostOnlineStatus = { online: false, peerUp: false, relayUp: false };
+  paintCanvas.setInteractive(false);
+  paintCanvas.setTwistRules({});
+  paintCanvas.resetBlank();
+  twistFx.configure(null, false);
+  twistFx.resetTurn();
   document.body.dataset.mode = 'player';
   $('host-drawer-backdrop').classList.add('hidden');
+  $('twists-modal-backdrop').classList.add('hidden');
 }
 
 function updateHostConnPills(status) {
@@ -526,7 +774,15 @@ function attachClientTransport(transport) {
         if (typeof msg.index === 'number' && msg.item) {
           receivedGallery[msg.index] = msg.item;
           if (roomState && roomState.phase === 'GAME_OVER') {
-            renderGalleryView(roomState.scores, roomState.players, mergeGalleryState(roomState.gallery));
+            if (!patchGalleryCard(msg.index, msg.item)) {
+              renderGalleryView(
+                roomState.scores,
+                roomState.players,
+                mergeGalleryState(roomState.gallery),
+                undefined,
+                roomState.settings?.gameMode || 'teams'
+              );
+            }
           }
         }
         break;
@@ -537,7 +793,11 @@ function attachClientTransport(transport) {
         }
         break;
       case 'WORD_CHOICES':
-        renderWordChoicesOverlay(msg.choices);
+        pendingWordChoices = {
+          turnNumber: msg.turnNumber || roomState?.turnNumber || null,
+          choices: Array.isArray(msg.choices) ? msg.choices : []
+        };
+        renderWordChoicesOverlay(pendingWordChoices.choices, !(roomState && roomState.paused));
         break;
       case 'YOUR_SECRET_WORD':
         mySecretWord = msg.word;
@@ -591,18 +851,22 @@ function emitSettingsUpdate() {
   clientTransport.send({
     type: 'UPDATE_SETTINGS',
     settings: {
+      gameMode: $('set-game-mode').value,
       guessMode: $('set-guess-mode').value,
       turnSeconds: Number($('set-turn-seconds').value),
+      pickSeconds: Number($('set-pick-seconds').value),
       rounds: Number($('set-rounds').value),
       stealEnabled: $('set-steal').checked,
-      chaosEnabled: $('set-chaos').checked,
+      twistFrequency: hostTwistConfig.frequency,
+      enabledTwists: [...hostTwistConfig.enabled],
+      chaosEnabled: hostTwistConfig.frequency !== 'off' && hostTwistConfig.enabled.length > 0,
       letterHints: $('set-hints').checked,
       kidsOnly: $('set-kids').checked
     }
   });
 }
 
-['set-guess-mode', 'set-turn-seconds', 'set-rounds', 'set-steal', 'set-chaos', 'set-hints', 'set-kids'].forEach((id) => {
+['set-game-mode', 'set-guess-mode', 'set-turn-seconds', 'set-pick-seconds', 'set-rounds', 'set-steal', 'set-hints', 'set-kids'].forEach((id) => {
   $(id).addEventListener('change', emitSettingsUpdate);
 });
 
@@ -754,13 +1018,30 @@ function handleRoomState(state) {
   $('btn-host-drawer').classList.toggle('hidden', !(isHost && myRole === 'player'));
 
   // Reset per-turn local state when a new turn starts
-  const turnKey = state.turn ? `${state.round}_${state.turn.artistId}_${state.turn.team}` : null;
+  const turnKey = state.turn ? `${state.turnNumber || state.round}_${state.turn.artistId}_${state.turn.team}` : null;
   if (turnKey !== lastTurnKey) {
     lastTurnKey = turnKey;
     mySecretWord = null;
     mySecretPoints = 0;
     wordHiddenByArtist = false;
-    $('overlay-word-pick').classList.add('hidden');
+    twistFx.resetTurn();
+    // Preserve pendingWordChoices if WORD_CHOICES arrived slightly ahead of this turn's ROOM_STATE
+    if (
+      pendingWordChoices &&
+      state.phase === 'PICK_WORD' &&
+      (!pendingWordChoices.turnNumber || pendingWordChoices.turnNumber === state.turnNumber)
+    ) {
+      // keep it ready for renderActiveGame
+    } else {
+      pendingWordChoices = null;
+      $('overlay-word-pick').classList.add('hidden');
+    }
+  }
+  if (phase !== 'PICK_WORD') {
+    pendingWordChoices = null;
+  }
+  if (phase !== 'GAME_OVER') {
+    receivedGallery = [];
   }
 
   // Audio Cues on Phase Transitions
@@ -786,15 +1067,26 @@ function handleRoomState(state) {
   }
 
   if (phase === 'LOBBY') {
-    receivedGallery = [];
+    paintCanvas.setInteractive(false);
+    paintCanvas.setTwistRules({});
+    twistFx.configure(null, false);
     showView('lobby');
     renderLobby(state);
     return;
   }
 
   if (phase === 'GAME_OVER') {
+    paintCanvas.setInteractive(false);
+    paintCanvas.setTwistRules({});
+    twistFx.configure(null, false);
     showView('gallery');
-    renderGalleryView(state.scores, state.players, mergeGalleryState(state.gallery));
+    renderGalleryView(
+      state.scores,
+      state.players,
+      mergeGalleryState(state.gallery),
+      undefined,
+      state.settings?.gameMode || 'teams'
+    );
     return;
   }
 
@@ -804,6 +1096,9 @@ function handleRoomState(state) {
 
 let renderedLobbyQRCode = null;
 function renderLobby(state) {
+  const s = state.settings;
+  const isSolo = s.gameMode === 'solo';
+
   $('lobby-room-code').textContent = state.roomCode;
   $('lobby-spectator-pill').textContent = `📺 ${state.spectatorCount} Display${state.spectatorCount === 1 ? '' : 's'}`;
 
@@ -812,28 +1107,51 @@ function renderLobby(state) {
     renderQRCode($('lobby-qr'), getInviteUrl(state.roomCode));
   }
 
-  const redList = $('lobby-list-red');
-  const blueList = $('lobby-list-blue');
-  redList.innerHTML = '';
-  blueList.innerHTML = '';
+  $('lobby-roster-heading').textContent = isSolo ? `Players (${state.players.length})` : 'Teams';
+  $('lobby-teams-columns').classList.toggle('hidden', isSolo);
+  $('lobby-solo-list').classList.toggle('hidden', !isSolo);
+  $('btn-auto-balance').classList.toggle('hidden', !isHost || isSolo);
+  $('wrap-set-steal').classList.toggle('hidden', isSolo);
 
-  for (const p of state.players) {
-    const li = document.createElement('li');
-    li.className = 'player-chip' + (p.connected ? '' : ' offline');
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = `${p.name}${p.isHost ? ' 👑' : ''}${p.id === myPlayerId ? ' (You)' : ''}`;
-    li.appendChild(nameSpan);
-    (p.team === 'red' ? redList : blueList).appendChild(li);
+  if (isSolo) {
+    const soloList = $('lobby-solo-list');
+    soloList.innerHTML = '';
+    for (const p of state.players) {
+      const li = document.createElement('li');
+      li.className = 'player-chip' + (p.connected ? '' : ' offline');
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = `🎨 ${p.name}${p.isHost ? ' 👑' : ''}${p.id === myPlayerId ? ' (You)' : ''}`;
+      li.appendChild(nameSpan);
+      soloList.appendChild(li);
+    }
+  } else {
+    const redList = $('lobby-list-red');
+    const blueList = $('lobby-list-blue');
+    redList.innerHTML = '';
+    blueList.innerHTML = '';
+
+    for (const p of state.players) {
+      const li = document.createElement('li');
+      li.className = 'player-chip' + (p.connected ? '' : ' offline');
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = `${p.name}${p.isHost ? ' 👑' : ''}${p.id === myPlayerId ? ' (You)' : ''}`;
+      li.appendChild(nameSpan);
+      (p.team === 'red' ? redList : blueList).appendChild(li);
+    }
   }
 
   // Sync Host settings form or guest summary pills
-  const s = state.settings;
   if (isHost) {
+    $('set-game-mode').value = s.gameMode || 'teams';
     $('set-guess-mode').value = s.guessMode;
     $('set-turn-seconds').value = String(s.turnSeconds);
+    $('set-pick-seconds').value = String(s.pickSeconds ?? 10);
     $('set-rounds').value = String(s.rounds);
     $('set-steal').checked = s.stealEnabled;
-    $('set-chaos').checked = s.chaosEnabled;
+    // Mutate in place so open modal checkbox handlers never close over a stale object
+    hostTwistConfig.frequency = s.twistFrequency || (s.chaosEnabled ? 'half' : 'off');
+    hostTwistConfig.enabled = sanitizeEnabledTwists(s.enabledTwists);
+    updateTwistPickerLabels();
     $('set-hints').checked = s.letterHints;
     $('set-kids').checked = s.kidsOnly;
     $('guest-settings-summary').classList.add('hidden');
@@ -841,14 +1159,23 @@ function renderLobby(state) {
     const summary = $('guest-settings-summary');
     summary.classList.remove('hidden');
     summary.innerHTML = '';
+    const pickLabel = Number(s.pickSeconds) > 0 ? `🎯 Pick ${s.pickSeconds}s` : '🎯 Pick ∞';
+    const twistCount = Array.isArray(s.enabledTwists) ? s.enabledTwists.length : ALL_TWIST_IDS.length;
+    const twistFreq = s.twistFrequency || (s.chaosEnabled ? 'half' : 'off');
+    const twistLabel =
+      twistFreq === 'off' || twistCount === 0
+        ? '🎲 Classic (No Twists)'
+        : `🎲 Twists ${twistCount}/${ALL_TWIST_IDS.length} (${twistFreq === 'every' ? 'Every' : twistFreq === 'final' ? 'Final' : '50%'})`;
     const pills = [
+      isSolo ? '🎨 Solo (Drawer Scores)' : '👥 2 Teams',
       s.guessMode === 'typed' ? '⌨️ Type on Phones' : '🗣️ Shout Out Loud',
       `⏱️ ${s.turnSeconds}s`,
-      `🔄 ${s.rounds} Rounds`,
-      s.stealEnabled ? '⚡ 15s Steal ON' : '⚡ No Steal',
-      s.chaosEnabled ? '🎲 Chaos Twists ON' : '🎲 Classic Mode',
+      pickLabel,
+      `🖼️ ${s.rounds} Drawing${s.rounds === 1 ? '' : 's'}`,
+      !isSolo ? (s.stealEnabled ? '⚡ 15s Steal ON' : '⚡ No Steal') : null,
+      twistLabel,
       s.kidsOnly ? '🧸 Kids Words' : '🎨 All Words'
-    ];
+    ].filter(Boolean);
     for (const label of pills) {
       const span = document.createElement('span');
       span.className = 'badge-pill';
@@ -863,31 +1190,49 @@ function renderLobby(state) {
 let renderedSpecQRCode = null;
 function renderActiveGame(state) {
   const turn = state.turn;
+  const isSolo = state.settings?.gameMode === 'solo';
   const amArtist = Boolean(turn && myRole === 'player' && turn.artistId === myPlayerId);
   const myPlayer = state.players.find((p) => p.id === myPlayerId);
   const canPaintNow = amArtist && state.phase === 'PAINTING' && !state.paused;
 
   paintCanvas.setInteractive(canPaintNow);
 
-  // Sync Chaos twist rules on canvas
+  // Sync active Paint Twist rules on canvas & Artist-only FX overlay
   const twist = turn?.twist || null;
-  paintCanvas.setTwistRules({
-    disappearingInk: twist?.id === 'disappearing_ink',
-    maxStrokes: twist?.id === 'stroke_limit' ? 4 : null,
-    allowedColors: twist?.allowedColors || null
-  });
-  syncToolButtonsUI(twist?.allowedColors || null, twist?.id === 'stroke_limit');
+  paintCanvas.setTwistRules(twist || {});
+  const keepCurtain = Boolean(
+    amArtist && state.paused && state.phase === 'PAINTING' && (twist?.id === 'invisible_ink' || twist?.id === 'flashlight')
+  );
+  twistFx.configure(twist, canPaintNow, { keepCurtain });
+  syncToolButtonsUI();
 
-  // Top Bar Scores & Timer
-  $('val-score-red').textContent = String(state.scores.red);
-  $('val-score-blue').textContent = String(state.scores.blue);
-  $('top-score-red').classList.toggle('active-turn', turn?.team === 'red');
-  $('top-score-blue').classList.toggle('active-turn', turn?.team === 'blue');
-  $('val-round-badge').textContent = `R${state.round}/${state.totalRounds}`;
-  $('val-timer').textContent = turn ? `${turn.secondsLeft}s` : '--';
+  // Top Bar Scores & Timer (2 Teams vs Solo)
+  $('top-score-red').classList.toggle('hidden', isSolo);
+  $('top-score-blue').classList.toggle('hidden', isSolo);
+  $('top-solo-me').classList.toggle('hidden', !isSolo);
+  $('top-solo-lead').classList.toggle('hidden', !isSolo);
+
+  if (isSolo) {
+    $('val-solo-me').textContent = String(myPlayer ? myPlayer.score || 0 : 0);
+    $('top-solo-me').classList.toggle('active-turn', amArtist);
+    const ranked = [...state.players].sort((a, b) => (b.score || 0) - (a.score || 0) || a.name.localeCompare(b.name));
+    const leader = ranked[0];
+    $('val-solo-lead-name').textContent = leader ? `🏆 ${leader.name.slice(0, 8)}` : '🏆 —';
+    $('val-solo-lead').textContent = String(leader ? leader.score || 0 : 0);
+  } else {
+    $('val-score-red').textContent = String(state.scores.red);
+    $('val-score-blue').textContent = String(state.scores.blue);
+    $('top-score-red').classList.toggle('active-turn', turn?.team === 'red');
+    $('top-score-blue').classList.toggle('active-turn', turn?.team === 'blue');
+  }
+
+  const turnNum = state.turnNumber || state.round || 1;
+  const totalDrawings = state.totalDrawings || state.totalRounds || 10;
+  $('val-round-badge').textContent = `${turnNum}/${totalDrawings}`;
+  $('val-timer').textContent = turn ? (turn.secondsLeft === null ? '∞' : `${turn.secondsLeft}s`) : '--';
   $('top-timer-pill').classList.toggle(
     'urgent',
-    Boolean(turn && (state.phase === 'PAINTING' || state.phase === 'STEAL') && turn.secondsLeft <= 10)
+    Boolean(turn && turn.secondsLeft !== null && (state.phase === 'PAINTING' || state.phase === 'STEAL') && turn.secondsLeft <= 10)
   );
 
   updatePhoneStatusStrip();
@@ -906,23 +1251,46 @@ function renderActiveGame(state) {
   } else if (state.phase === 'PICK_WORD' && turn) {
     if (amArtist) {
       statusOverlay.classList.add('hidden');
-      $('pick-countdown').textContent = String(turn.secondsLeft);
-      // pickOverlay stays visible from WORD_CHOICES message
+      const sub = $('pick-timer-sub');
+      sub.textContent = '';
+      if (turn.secondsLeft === null) {
+        sub.textContent = 'Take your time picking a word!';
+      } else {
+        sub.appendChild(document.createTextNode('Auto-picks Medium in '));
+        const strong = document.createElement('strong');
+        strong.id = 'pick-countdown';
+        strong.textContent = String(Math.max(0, Number(turn.secondsLeft) || 0));
+        sub.appendChild(strong);
+        sub.appendChild(document.createTextNode('s'));
+      }
+      if (pendingWordChoices && pendingWordChoices.choices.length > 0) {
+        pickOverlay.classList.remove('hidden');
+      }
     } else {
       pickOverlay.classList.add('hidden');
       statusOverlay.classList.remove('hidden');
-      $('overlay-status-badge').textContent = turn.team === 'red' ? '🔴 Crimson Turn' : '🔵 Cobalt Turn';
+      $('overlay-status-badge').textContent = isSolo
+        ? '🎨 Solo Turn'
+        : turn.team === 'red'
+        ? '🔴 Crimson Turn'
+        : '🔵 Cobalt Turn';
       $('overlay-status-title').textContent = `🎨 ${turn.artistName} is picking a word...`;
       $('overlay-status-sub').textContent = twist ? twist.badge : 'Get ready to guess!';
     }
   } else if (state.phase === 'TURN_REVEAL' && turn) {
     pickOverlay.classList.add('hidden');
     statusOverlay.classList.remove('hidden');
-    $('overlay-status-badge').textContent = turn.reason || 'ROUND OVER';
+    $('overlay-status-badge').textContent = turn.reason || 'TURN OVER';
     $('overlay-status-title').textContent = turn.revealedWord || '—';
     if (turn.winnerTeam) {
-      const teamLabel = turn.winnerTeam === 'red' ? '🔴 Crimson' : '🔵 Cobalt';
-      $('overlay-status-sub').textContent = `${turn.winnerName} scored +${turn.pointsAwarded} pts for ${teamLabel}!`;
+      if (isSolo) {
+        $('overlay-status-sub').textContent = turn.guessedBy
+          ? `🎉 ${turn.guessedBy} guessed it! +${turn.pointsAwarded} pts to ${turn.winnerName}!`
+          : `🎉 Guessed! +${turn.pointsAwarded} pts to ${turn.winnerName}!`;
+      } else {
+        const teamLabel = turn.winnerTeam === 'red' ? '🔴 Crimson' : '🔵 Cobalt';
+        $('overlay-status-sub').textContent = `${turn.winnerName} scored +${turn.pointsAwarded} pts for ${teamLabel}!`;
+      }
     } else {
       $('overlay-status-sub').textContent = 'Nobody got it in time!';
     }
@@ -931,22 +1299,27 @@ function renderActiveGame(state) {
     statusOverlay.classList.add('hidden');
   }
 
+  // Floating vertical 6-color rail overlaps bottom-left canvas ONLY while actively painting
+  $('paint-pots-row').classList.toggle('hidden', !canPaintNow);
+
   // Bottom Controls (Phone Players)
   if (myRole === 'player') {
     const showArtistTray = amArtist && (state.phase === 'PAINTING' || state.phase === 'STEAL');
-    if (!showArtistTray) {
-      setColorPopoverOpen(false);
-    }
     $('artist-controls').classList.toggle('hidden', !showArtistTray);
     $('verbal-artist-bar').classList.toggle('hidden', state.settings.guessMode !== 'verbal');
 
     if (showArtistTray) {
       $('guesser-controls').classList.add('hidden');
       $('verbal-guesser-banner').classList.add('hidden');
-      $('btn-verbal-got-it').textContent =
-        state.phase === 'STEAL' ? '⚡ Steal Got It!' : '✅ Team Got It!';
-      $('btn-verbal-pass').textContent =
-        state.phase === 'STEAL' ? '❌ No Steal' : '⏭️ Pass / Steal';
+      if (isSolo) {
+        $('btn-verbal-got-it').textContent = '✅ Someone Got It!';
+        $('btn-verbal-pass').textContent = '⏭️ Skip / Out of Time';
+      } else {
+        $('btn-verbal-got-it').textContent =
+          state.phase === 'STEAL' ? '⚡ Steal Got It!' : '✅ Team Got It!';
+        $('btn-verbal-pass').textContent =
+          state.phase === 'STEAL' ? '❌ No Steal' : '⏭️ Pass / Steal';
+      }
     } else if (state.settings.guessMode === 'typed') {
       $('guesser-controls').classList.remove('hidden');
       $('verbal-guesser-banner').classList.add('hidden');
@@ -1017,11 +1390,13 @@ function renderTypedGuesserControls(state, myPlayer) {
   feedEl.scrollLeft = feedEl.scrollWidth;
 
   const turn = state.turn;
+  const isSolo = state.settings?.gameMode === 'solo';
   const isAllPlay = turn?.twist?.id === 'all_play';
-  const myTurnToGuess =
-    Boolean(turn && myPlayer) &&
-    ((state.phase === 'PAINTING' && (isAllPlay || myPlayer.team === turn.team)) ||
-      (state.phase === 'STEAL' && myPlayer.team === turn.stealTeam));
+  const myTurnToGuess = isSolo
+    ? Boolean(turn && myPlayer && state.phase === 'PAINTING' && myPlayer.id !== turn.artistId)
+    : Boolean(turn && myPlayer) &&
+      ((state.phase === 'PAINTING' && (isAllPlay || myPlayer.team === turn.team)) ||
+        (state.phase === 'STEAL' && myPlayer.team === turn.stealTeam));
 
   const form = $('guess-form');
   const lockBanner = $('guesser-lock-banner');
@@ -1032,6 +1407,8 @@ function renderTypedGuesserControls(state, myPlayer) {
   if (!myTurnToGuess) {
     if (state.phase === 'PICK_WORD') {
       lockBanner.textContent = `⏳ ${turn.artistName} is choosing a word...`;
+    } else if (state.phase === 'TURN_REVEAL') {
+      lockBanner.textContent = '🎨 Getting next turn ready...';
     } else if (state.phase === 'STEAL') {
       lockBanner.textContent = '⚡ Opposing team is attempting a 15s STEAL!';
     } else {
@@ -1044,8 +1421,11 @@ function renderTypedGuesserControls(state, myPlayer) {
 function renderVerbalGuesserBanner(state, myPlayer) {
   const turn = state.turn;
   const el = $('verbal-guesser-text');
+  const isSolo = state.settings?.gameMode === 'solo';
   const isAllPlay = turn?.twist?.id === 'all_play';
-  if (state.phase === 'STEAL') {
+  if (isSolo) {
+    el.textContent = `🗣️ Shout your guesses! If anyone gets it, ${turn?.artistName || 'the Artist'} scores!`;
+  } else if (state.phase === 'STEAL') {
     if (myPlayer && myPlayer.team === turn.stealTeam) {
       el.textContent = '⚡ STEAL CHANCE! Shout your guess out loud NOW!';
     } else {
@@ -1060,14 +1440,18 @@ function renderVerbalGuesserBanner(state, myPlayer) {
 
 function renderSpectatorPanel(state) {
   const turn = state.turn;
-  $('spec-round-label').textContent = `Round ${state.round} of ${state.totalRounds}`;
+  const isSolo = state.settings?.gameMode === 'solo';
+  const turnNum = state.turnNumber || state.round || 1;
+  const totalDrawings = state.totalDrawings || state.totalRounds || 10;
+
+  $('spec-round-label').textContent = `Drawing ${turnNum} of ${totalDrawings}`;
   $('spec-phase-badge').textContent =
     state.phase === 'STEAL' ? '⚡ STEAL!' : state.paused ? 'PAUSED' : state.phase === 'PICK_WORD' ? 'PICKING' : 'LIVE';
 
   const sec = turn ? turn.secondsLeft : 0;
-  const total = turn ? Math.max(1, turn.totalSeconds) : 1;
-  $('spec-timer-big').textContent = String(sec);
-  $('spec-fuse-fill').style.width = `${Math.round((sec / total) * 100)}%`;
+  const total = turn && turn.totalSeconds ? Math.max(1, turn.totalSeconds) : 1;
+  $('spec-timer-big').textContent = sec === null ? '∞' : String(sec);
+  $('spec-fuse-fill').style.width = sec === null ? '100%' : `${Math.round((sec / total) * 100)}%`;
 
   const twistEl = $('spec-twist-banner');
   if (turn?.twist) {
@@ -1081,27 +1465,51 @@ function renderSpectatorPanel(state) {
   $('spec-artist-label').textContent = turn ? `🎨 Artist: ${turn.artistName}` : '—';
   $('spec-word-tiles').textContent = turn?.wordPattern || '_ _ _ _ _';
 
-  $('spec-score-red').textContent = String(state.scores.red);
-  $('spec-score-blue').textContent = String(state.scores.blue);
-  $('spec-card-red').classList.toggle('active-turn', turn?.team === 'red');
-  $('spec-card-blue').classList.toggle('active-turn', turn?.team === 'blue');
+  $('spec-scores-grid').classList.toggle('hidden', isSolo);
+  $('spec-solo-board').classList.toggle('hidden', !isSolo);
 
-  const redNames = state.players
-    .filter((p) => p.team === 'red')
-    .map((p) => (turn && p.id === turn.artistId ? `🎨 ${p.name}` : p.name))
-    .join(' · ');
-  const blueNames = state.players
-    .filter((p) => p.team === 'blue')
-    .map((p) => (turn && p.id === turn.artistId ? `🎨 ${p.name}` : p.name))
-    .join(' · ');
-  $('spec-roster-red').textContent = redNames || 'No players';
-  $('spec-roster-blue').textContent = blueNames || 'No players';
+  if (isSolo) {
+    const board = $('spec-solo-board');
+    board.innerHTML = '';
+    const medals = ['🥇', '🥈', '🥉'];
+    const ranked = [...state.players].sort((a, b) => (b.score || 0) - (a.score || 0) || a.name.localeCompare(b.name));
+    ranked.forEach((p, idx) => {
+      const row = document.createElement('div');
+      const isActive = Boolean(turn && p.id === turn.artistId);
+      row.className = 'spec-solo-row' + (isActive ? ' active-turn' : '');
+      const left = document.createElement('span');
+      const rankBadge = medals[idx] || `#${idx + 1}`;
+      left.textContent = `${rankBadge} ${isActive ? '🎨 ' : ''}${p.name}`;
+      const scoreEl = document.createElement('strong');
+      scoreEl.textContent = String(p.score || 0);
+      row.appendChild(left);
+      row.appendChild(scoreEl);
+      board.appendChild(row);
+    });
+  } else {
+    $('spec-score-red').textContent = String(state.scores.red);
+    $('spec-score-blue').textContent = String(state.scores.blue);
+    $('spec-card-red').classList.toggle('active-turn', turn?.team === 'red');
+    $('spec-card-blue').classList.toggle('active-turn', turn?.team === 'blue');
+
+    const redNames = state.players
+      .filter((p) => p.team === 'red')
+      .map((p) => (turn && p.id === turn.artistId ? `🎨 ${p.name}` : p.name))
+      .join(' · ');
+    const blueNames = state.players
+      .filter((p) => p.team === 'blue')
+      .map((p) => (turn && p.id === turn.artistId ? `🎨 ${p.name}` : p.name))
+      .join(' · ');
+    $('spec-roster-red').textContent = redNames || 'No players';
+    $('spec-roster-blue').textContent = blueNames || 'No players';
+  }
 
   const feedEl = $('spec-guess-feed');
   feedEl.innerHTML = '';
   for (const g of state.guessFeed.slice(-8).reverse()) {
     const li = document.createElement('li');
-    li.textContent = `${g.team === 'red' ? '🔴' : '🔵'} ${g.name}: ${g.text}${g.status === 'close' ? ' 🔥' : ''}`;
+    const icon = g.team === 'solo' ? '🎨' : g.team === 'red' ? '🔴' : '🔵';
+    li.textContent = `${icon} ${g.name}: ${g.text}${g.status === 'close' ? ' 🔥' : ''}`;
     feedEl.appendChild(li);
   }
 
@@ -1112,16 +1520,33 @@ function renderSpectatorPanel(state) {
   }
 }
 
-function renderWordChoicesOverlay(choices) {
+function renderWordChoicesOverlay(choices, showNow = true) {
   const list = $('word-choice-list');
   list.innerHTML = '';
   choices.forEach((c, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'word-choice-btn';
-    btn.innerHTML = `<span><strong>${c.word}</strong><span class="cat">${c.category}</span></span><span class="pts">${c.points} pts</span>`;
+
+    const left = document.createElement('span');
+    const wordStrong = document.createElement('strong');
+    wordStrong.textContent = String(c.word || '');
+    const catSpan = document.createElement('span');
+    catSpan.className = 'cat';
+    catSpan.textContent = String(c.category || '');
+    left.appendChild(wordStrong);
+    left.appendChild(catSpan);
+
+    const ptsSpan = document.createElement('span');
+    ptsSpan.className = 'pts';
+    ptsSpan.textContent = `${Number(c.points) || 100} pts`;
+
+    btn.appendChild(left);
+    btn.appendChild(ptsSpan);
+
     btn.addEventListener('click', () => {
       sound.playPop();
+      pendingWordChoices = null;
       $('overlay-word-pick').classList.add('hidden');
       if (activeMode === 'passplay') {
         passPlay.selectWord(c);
@@ -1131,14 +1556,28 @@ function renderWordChoicesOverlay(choices) {
     });
     list.appendChild(btn);
   });
-  $('overlay-word-pick').classList.remove('hidden');
+  if (showNow) {
+    $('overlay-word-pick').classList.remove('hidden');
+  }
 }
 
 function renderHostDrawer() {
   if (!roomState) return;
+  const isSolo = roomState.settings?.gameMode === 'solo';
   $('drawer-room-code').textContent = roomState.roomCode;
-  renderQRCode($('drawer-qr'), getInviteUrl(roomState.roomCode));
+  if (lastDrawerQRCode !== roomState.roomCode) {
+    lastDrawerQRCode = roomState.roomCode;
+    renderQRCode($('drawer-qr'), getInviteUrl(roomState.roomCode));
+  }
   $('btn-host-pause').textContent = roomState.paused ? '▶️ Resume Timer' : '⏸️ Pause Timer';
+
+  $('drawer-team-adjust').classList.toggle('hidden', isSolo);
+  $('drawer-players-label').textContent = isSolo ? 'Players (Adjust Score / Kick)' : 'Players (Swap Team / Kick)';
+
+  // Avoid rebuilding drawer buttons on every 1s timer tick (prevents dropped taps on mobile)
+  const sig = `${isSolo ? 'solo' : 'teams'}|${roomState.players.map((p) => `${p.id}:${p.team}:${p.score || 0}:${p.name}`).join(',')}`;
+  if (sig === lastDrawerPlayersSig) return;
+  lastDrawerPlayersSig = sig;
 
   const list = $('drawer-player-list');
   list.innerHTML = '';
@@ -1146,21 +1585,42 @@ function renderHostDrawer() {
     const li = document.createElement('li');
     li.className = 'drawer-player-item';
     const label = document.createElement('span');
-    label.textContent = `${p.team === 'red' ? '🔴' : '🔵'} ${p.name}${p.isHost ? ' 👑' : ''}`;
+    label.textContent = isSolo
+      ? `🎨 ${p.name}${p.isHost ? ' 👑' : ''} (${p.score || 0})`
+      : `${p.team === 'red' ? '🔴' : '🔵'} ${p.name}${p.isHost ? ' 👑' : ''}`;
     li.appendChild(label);
 
     const actions = document.createElement('div');
     actions.style.display = 'flex';
     actions.style.gap = '6px';
 
-    const swapBtn = document.createElement('button');
-    swapBtn.type = 'button';
-    swapBtn.className = 'btn btn-ghost btn-xs';
-    swapBtn.textContent = '⇄ Team';
-    swapBtn.addEventListener('click', () => {
-      clientTransport?.send({ type: 'HOST_SWAP_PLAYER_TEAM', playerId: p.id });
-    });
-    actions.appendChild(swapBtn);
+    if (isSolo) {
+      const minusBtn = document.createElement('button');
+      minusBtn.type = 'button';
+      minusBtn.className = 'btn btn-ghost btn-xs';
+      minusBtn.textContent = '-50';
+      minusBtn.addEventListener('click', () => {
+        clientTransport?.send({ type: 'HOST_ADJUST_SCORE', playerId: p.id, delta: -50 });
+      });
+      const plusBtn = document.createElement('button');
+      plusBtn.type = 'button';
+      plusBtn.className = 'btn btn-blue btn-xs';
+      plusBtn.textContent = '+50';
+      plusBtn.addEventListener('click', () => {
+        clientTransport?.send({ type: 'HOST_ADJUST_SCORE', playerId: p.id, delta: 50 });
+      });
+      actions.appendChild(minusBtn);
+      actions.appendChild(plusBtn);
+    } else {
+      const swapBtn = document.createElement('button');
+      swapBtn.type = 'button';
+      swapBtn.className = 'btn btn-ghost btn-xs';
+      swapBtn.textContent = '⇄ Team';
+      swapBtn.addEventListener('click', () => {
+        clientTransport?.send({ type: 'HOST_SWAP_PLAYER_TEAM', playerId: p.id });
+      });
+      actions.appendChild(swapBtn);
+    }
 
     if (!p.isHost) {
       const kickBtn = document.createElement('button');
@@ -1193,26 +1653,63 @@ function mergeGalleryState(metaList) {
   return out;
 }
 
-function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson Brushes', blue: 'Cobalt Splash' }) {
-  $('final-score-red').textContent = String(scores.red);
-  $('final-score-blue').textContent = String(scores.blue);
+function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson Brushes', blue: 'Cobalt Splash' }, gameMode = 'teams') {
+  const isSolo = gameMode === 'solo';
+  $('podium-team-scores').classList.toggle('hidden', isSolo);
+  $('podium-solo-list').classList.toggle('hidden', !isSolo);
 
-  if (scores.red > scores.blue) {
-    $('podium-title').textContent = `🔴 ${teamNames.red} Win!`;
-    $('podium-trophy').textContent = '🏆';
-  } else if (scores.blue > scores.red) {
-    $('podium-title').textContent = `🔵 ${teamNames.blue} Win!`;
-    $('podium-trophy').textContent = '🏆';
+  if (isSolo) {
+    const ranked = [...players].sort((a, b) => (b.score || 0) - (a.score || 0) || a.name.localeCompare(b.name));
+    const topScore = ranked[0]?.score || 0;
+    const winners = ranked.filter((p) => (p.score || 0) === topScore && topScore > 0);
+    if (winners.length === 1) {
+      $('podium-title').textContent = `🎨 ${winners[0].name} Wins!`;
+      $('podium-trophy').textContent = '🏆';
+    } else if (winners.length > 1) {
+      $('podium-title').textContent = `🎨 Tie: ${winners.map((w) => w.name).join(' & ')}!`;
+      $('podium-trophy').textContent = '🤝';
+    } else {
+      $('podium-title').textContent = '🎨 Match Complete!';
+      $('podium-trophy').textContent = '🎨';
+    }
+
+    const soloBox = $('podium-solo-list');
+    soloBox.innerHTML = '';
+    const medals = ['🥇', '🥈', '🥉'];
+    ranked.forEach((p, idx) => {
+      const row = document.createElement('div');
+      row.className = 'podium-solo-row' + ((p.score || 0) === topScore && topScore > 0 ? ' first' : '');
+      const left = document.createElement('span');
+      left.textContent = `${medals[idx] || `#${idx + 1}`} ${p.name}`;
+      const scoreEl = document.createElement('strong');
+      scoreEl.textContent = `${p.score || 0} pts`;
+      row.appendChild(left);
+      row.appendChild(scoreEl);
+      soloBox.appendChild(row);
+    });
+
+    $('podium-mvp').textContent = `🖼️ ${gallery.length} Original Masterpieces Created`;
   } else {
-    $('podium-title').textContent = "🎨 It's a Tie Match!";
-    $('podium-trophy').textContent = '🤝';
-  }
+    $('final-score-red').textContent = String(scores.red);
+    $('final-score-blue').textContent = String(scores.blue);
 
-  const mvp = [...players].sort((a, b) => (b.pointsEarned || 0) - (a.pointsEarned || 0))[0];
-  $('podium-mvp').textContent =
-    mvp && mvp.pointsEarned > 0
-      ? `⭐ Master Artist: ${mvp.name} (${mvp.pointsEarned} pts generated)`
-      : `🖼️ ${gallery.length} Original Masterpieces Created`;
+    if (scores.red > scores.blue) {
+      $('podium-title').textContent = `🔴 ${teamNames.red} Win!`;
+      $('podium-trophy').textContent = '🏆';
+    } else if (scores.blue > scores.red) {
+      $('podium-title').textContent = `🔵 ${teamNames.blue} Win!`;
+      $('podium-trophy').textContent = '🏆';
+    } else {
+      $('podium-title').textContent = "🎨 It's a Tie Match!";
+      $('podium-trophy').textContent = '🤝';
+    }
+
+    const mvp = [...players].sort((a, b) => (b.pointsEarned || 0) - (a.pointsEarned || 0))[0];
+    $('podium-mvp').textContent =
+      mvp && mvp.pointsEarned > 0
+        ? `⭐ Master Artist: ${mvp.name} (${mvp.pointsEarned} pts generated)`
+        : `🖼️ ${gallery.length} Original Masterpieces Created`;
+  }
 
   const canPlayAgain = activeMode === 'passplay' || isHost;
   $('btn-play-again').classList.toggle('hidden', !canPlayAgain);
@@ -1227,50 +1724,66 @@ function renderGalleryView(scores, players, gallery, teamNames = { red: 'Crimson
   }
 
   gallery.forEach((item, idx) => {
-    const card = document.createElement('article');
-    card.className = 'gallery-frame';
-
-    if (item.image) {
-      const img = document.createElement('img');
-      img.src = item.image;
-      img.alt = `${item.word} by ${item.artistName}`;
-      card.appendChild(img);
-    } else {
-      const ph = document.createElement('div');
-      ph.style.cssText = 'width:100%;aspect-ratio:3/4;border:2px solid var(--ink);border-radius:10px;display:flex;align-items:center;justify-content:center;background:#FFFDF7;font-weight:800;color:var(--ink-muted);';
-      ph.textContent = '🎨 Loading artwork...';
-      card.appendChild(ph);
-    }
-
-    const meta = document.createElement('div');
-    meta.className = 'gallery-meta';
-    const info = document.createElement('div');
-    const title = document.createElement('strong');
-    title.textContent = item.word;
-    const sub = document.createElement('small');
-    sub.textContent = `R${item.round} · ${item.artistName} · ${item.badgeText}${item.points ? ` (+${item.points})` : ''}`;
-    info.appendChild(title);
-    info.appendChild(sub);
-
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'btn btn-blue btn-xs';
-    saveBtn.textContent = '💾 Save';
-    saveBtn.disabled = !item.image;
-    saveBtn.addEventListener('click', () => {
-      if (!item.image) return;
-      const ext = item.image.startsWith('data:image/jpeg') ? 'jpg' : 'png';
-      const a = document.createElement('a');
-      a.href = item.image;
-      a.download = `finger-paint-${idx + 1}-${item.word.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
-      a.click();
-    });
-
-    meta.appendChild(info);
-    meta.appendChild(saveBtn);
-    card.appendChild(meta);
-    grid.appendChild(card);
+    grid.appendChild(buildGalleryCard(item, idx));
   });
+}
+
+function buildGalleryCard(item, idx) {
+  const card = document.createElement('article');
+  card.className = 'gallery-frame';
+  card.dataset.galleryIndex = String(idx);
+
+  const safeImg = isSafeImageDataUrl(item.image) ? item.image : '';
+  if (safeImg) {
+    const img = document.createElement('img');
+    img.src = safeImg;
+    img.alt = `${item.word} by ${item.artistName}`;
+    card.appendChild(img);
+  } else {
+    const ph = document.createElement('div');
+    ph.className = 'gallery-placeholder';
+    ph.style.cssText = 'width:100%;aspect-ratio:3/4;border:2px solid var(--ink);border-radius:10px;display:flex;align-items:center;justify-content:center;background:#FFFDF7;font-weight:800;color:var(--ink-muted);';
+    ph.textContent = '🎨 Loading artwork...';
+    card.appendChild(ph);
+  }
+
+  const meta = document.createElement('div');
+  meta.className = 'gallery-meta';
+  const info = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = item.word;
+  const sub = document.createElement('small');
+  sub.textContent = `#${item.turnNumber || item.round} · ${item.artistName} · ${item.badgeText}${item.points ? ` (+${item.points})` : ''}`;
+  info.appendChild(title);
+  info.appendChild(sub);
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn btn-blue btn-xs';
+  saveBtn.textContent = '💾 Save';
+  saveBtn.disabled = !safeImg;
+  saveBtn.addEventListener('click', () => {
+    const current = receivedGallery[idx] || item;
+    if (!isSafeImageDataUrl(current.image)) return;
+    const ext = current.image.startsWith('data:image/jpeg') ? 'jpg' : 'png';
+    const a = document.createElement('a');
+    a.href = current.image;
+    a.download = `finger-paint-${idx + 1}-${String(current.word || 'art').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
+    a.click();
+  });
+
+  meta.appendChild(info);
+  meta.appendChild(saveBtn);
+  card.appendChild(meta);
+  return card;
+}
+
+function patchGalleryCard(index, item) {
+  const existing = document.querySelector(`#gallery-grid .gallery-frame[data-gallery-index="${index}"]`);
+  if (!existing) return false;
+  const replacement = buildGalleryCard(item, index);
+  existing.replaceWith(replacement);
+  return true;
 }
 
 // ============================================================
@@ -1285,8 +1798,8 @@ class PassAndPlayController {
     this.revealTimeout = null;
     this.config = null;
     this.scores = { red: 0, blue: 0 };
+    this.turnNumber = 0;
     this.round = 1;
-    this.turnInRound = 0; // 0 = red, 1 = blue
     this.phase = 'IDLE'; // GATE | PAINTING | STEAL | REVEAL
     this.secondsLeft = 60;
     this.selectedWord = null;
@@ -1301,11 +1814,15 @@ class PassAndPlayController {
     isHost = false;
     document.body.dataset.mode = 'player';
     $('btn-host-drawer').classList.add('hidden');
+    $('top-score-red').classList.remove('hidden');
+    $('top-score-blue').classList.remove('hidden');
+    $('top-solo-me').classList.add('hidden');
+    $('top-solo-lead').classList.add('hidden');
 
     this.config = config;
     this.scores = { red: 0, blue: 0 };
+    this.turnNumber = 0;
     this.round = 1;
-    this.turnInRound = 0;
     this.gallery = [];
     this.sessionWords.clear();
 
@@ -1328,38 +1845,39 @@ class PassAndPlayController {
     }
     paintCanvas.setInteractive(false);
     paintCanvas.setTwistRules({});
+    twistFx.configure(null, false);
+    twistFx.resetTurn();
   }
 
   _currentTeam() {
-    return this.turnInRound === 0 ? 'red' : 'blue';
+    return (this.turnNumber - 1) % 2 === 0 ? 'red' : 'blue';
   }
 
   _pickTwist() {
-    if (!this.config.chaosEnabled || this.round < 2) return null;
-    if (Math.random() > 0.55) return null;
-    const pool = ['two_color', 'disappearing_ink', 'stroke_limit'];
-    const key = pool[Math.floor(Math.random() * pool.length)];
-    const twist = { ...CHAOS_TWISTS[key] };
-    if (key === 'two_color') {
-      const nonBlack = PAINT_COLORS.filter((c) => c.id !== 'black');
-      const partner = nonBlack[Math.floor(Math.random() * nonBlack.length)];
-      twist.allowedColors = [PAINT_COLORS[0].hex, partner.hex];
-    }
-    return twist;
+    const totalPairs = Math.ceil(this.config.rounds / 2);
+    const isFinalBlock = this.round === totalPairs && this.config.rounds >= 2;
+    return pickTwistForTurn({
+      frequency: this.config.twistFrequency || 'half',
+      enabledTwists: this.config.enabledTwists,
+      isSolo: true,
+      isPassPlay: true,
+      hasTwoTeams: false,
+      turnNumber: this.turnNumber,
+      totalDrawings: this.config.rounds,
+      isFinalBlock
+    });
   }
 
   _beginTurnGate() {
     this.stop();
-    if (this.turnInRound > 1) {
-      this.round++;
-      this.turnInRound = 0;
-    }
-    if (this.round > this.config.rounds) {
+    this.turnNumber++;
+    if (this.turnNumber > this.config.rounds) {
       this._finishMatch();
       return;
     }
 
-    if (this.turnInRound === 0) {
+    this.round = Math.floor((this.turnNumber - 1) / 2) + 1;
+    if ((this.turnNumber - 1) % 2 === 0) {
       this.twist = this._pickTwist();
     }
 
@@ -1369,12 +1887,9 @@ class PassAndPlayController {
 
     paintCanvas.resetBlank();
     paintCanvas.setInteractive(false);
-    paintCanvas.setTwistRules({
-      disappearingInk: this.twist?.id === 'disappearing_ink',
-      maxStrokes: this.twist?.id === 'stroke_limit' ? 4 : null,
-      allowedColors: this.twist?.allowedColors || null
-    });
-    syncToolButtonsUI(this.twist?.allowedColors || null, this.twist?.id === 'stroke_limit');
+    paintCanvas.setTwistRules(this.twist || {});
+    twistFx.configure(this.twist, false);
+    syncToolButtonsUI();
 
     this._renderHUD();
 
@@ -1387,7 +1902,7 @@ class PassAndPlayController {
     $('overlay-status').classList.add('hidden');
 
     $('artist-controls').classList.add('hidden');
-    setColorPopoverOpen(false);
+    $('paint-pots-row').classList.add('hidden');
     $('guesser-controls').classList.add('hidden');
     $('verbal-guesser-banner').classList.add('hidden');
   }
@@ -1399,7 +1914,7 @@ class PassAndPlayController {
       kidsOnly: this.config.kidsOnly,
       excludeSession: this.sessionWords
     });
-    $('pick-countdown').textContent = '∞';
+    $('pick-timer-sub').textContent = 'Take your time picking a word!';
     renderWordChoicesOverlay(choices);
   }
 
@@ -1411,8 +1926,12 @@ class PassAndPlayController {
     wordHiddenByArtist = false;
 
     paintCanvas.setInteractive(true);
+    paintCanvas.setTwistRules(this.twist || {});
+    twistFx.configure(this.twist, true);
+    syncToolButtonsUI();
     $('overlay-word-pick').classList.add('hidden');
     $('artist-controls').classList.remove('hidden');
+    $('paint-pots-row').classList.remove('hidden');
     $('verbal-artist-bar').classList.remove('hidden');
     $('btn-verbal-got-it').textContent = '✅ Team Got It!';
     $('btn-verbal-pass').textContent = '⏭️ Pass / Steal';
@@ -1434,6 +1953,8 @@ class PassAndPlayController {
 
   _onTimeUp() {
     paintCanvas.setInteractive(false);
+    twistFx.configure(null, false);
+    $('paint-pots-row').classList.add('hidden');
     if (this.phase === 'PAINTING' && this.config.stealEnabled) {
       this.phase = 'STEAL';
       this.secondsLeft = 15;
@@ -1500,6 +2021,7 @@ class PassAndPlayController {
     const activeTeam = this._currentTeam();
     const artistTeamName = this.config.names[activeTeam];
     this.gallery.push({
+      turnNumber: this.turnNumber,
       round: this.round,
       team: activeTeam,
       artistName: artistTeamName,
@@ -1512,7 +2034,7 @@ class PassAndPlayController {
     });
 
     this._renderHUD();
-    setColorPopoverOpen(false);
+    $('paint-pots-row').classList.add('hidden');
     $('artist-controls').classList.add('hidden');
     $('overlay-status').classList.remove('hidden');
     $('overlay-status-badge').textContent = badgeText;
@@ -1522,7 +2044,6 @@ class PassAndPlayController {
       : 'No points awarded this turn.';
 
     this.revealTimeout = setTimeout(() => {
-      this.turnInRound++;
       this._beginTurnGate();
     }, 3200);
   }
@@ -1531,7 +2052,7 @@ class PassAndPlayController {
     this.stop();
     sound.playGameWin();
     showView('gallery');
-    renderGalleryView(this.scores, [], this.gallery, this.config.names);
+    renderGalleryView(this.scores, [], this.gallery, this.config.names, 'teams');
   }
 
   _renderHUD() {
@@ -1540,7 +2061,7 @@ class PassAndPlayController {
     const activeTeam = this._currentTeam();
     $('top-score-red').classList.toggle('active-turn', activeTeam === 'red');
     $('top-score-blue').classList.toggle('active-turn', activeTeam === 'blue');
-    $('val-round-badge').textContent = `R${this.round}/${this.config.rounds}`;
+    $('val-round-badge').textContent = `${this.turnNumber}/${this.config.rounds}`;
     $('val-timer').textContent = `${this.secondsLeft}s`;
     $('top-timer-pill').classList.toggle('urgent', this.secondsLeft <= 10 && (this.phase === 'PAINTING' || this.phase === 'STEAL'));
 
@@ -1582,7 +2103,8 @@ $('btn-start-passplay').addEventListener('click', () => {
     turnSeconds: Number($('pp-turn-sec').value),
     rounds: Number($('pp-rounds').value),
     stealEnabled: $('pp-steal').checked,
-    chaosEnabled: $('pp-chaos').checked,
+    twistFrequency: ppTwistConfig.frequency,
+    enabledTwists: [...ppTwistConfig.enabled],
     kidsOnly: $('pp-kids').checked
   });
 });

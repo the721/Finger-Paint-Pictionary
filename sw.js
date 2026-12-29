@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fpp-cache-v2';
+const CACHE_NAME = 'fpp-cache-v3';
 const LOCAL_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const LOCAL_ASSETS = [
   './js/app.js',
   './js/audio.js',
   './js/canvas.js',
+  './js/twists.js',
   './js/host.js',
   './js/network.js',
   './js/utils.js',

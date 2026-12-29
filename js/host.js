@@ -2,43 +2,21 @@
 // Host player connects via LocalLoopbackClient using the exact same filtered state as guests.
 (() => {
 const FPP = (window.FPP = window.FPP || {});
-const { WordDeck, PAINT_COLORS, FingerPaintCanvas, evaluateGuess, buildWordHint, sanitizeName } = FPP;
+const {
+  WordDeck,
+  PAINT_COLORS,
+  FingerPaintCanvas,
+  evaluateGuess,
+  buildWordHint,
+  sanitizeName,
+  ALL_TWIST_IDS,
+  sanitizeEnabledTwists,
+  pickTwistForTurn
+} = FPP;
 
 const TEAM_INFO = {
   red: { id: 'red', name: 'Crimson Brushes', emoji: '🔴' },
   blue: { id: 'blue', name: 'Cobalt Splash', emoji: '🔵' }
-};
-
-const CHAOS_TWISTS = {
-  two_color: {
-    id: 'two_color',
-    label: '2-Color Mystery',
-    badge: '🎨 2-Color Mystery (+50)',
-    description: 'Only Charcoal Black + 1 mystery color unlocked!',
-    bonusPoints: 50
-  },
-  disappearing_ink: {
-    id: 'disappearing_ink',
-    label: 'Disappearing Ink',
-    badge: '🌫️ Disappearing Ink (+50)',
-    description: 'Paint fades away after ~5 seconds!',
-    bonusPoints: 50
-  },
-  stroke_limit: {
-    id: 'stroke_limit',
-    label: '4-Stroke Limit',
-    badge: '☝️ 4-Stroke Limit (+75)',
-    description: 'Artist only gets 4 finger strokes (no fill bucket)!',
-    bonusPoints: 75
-  },
-  all_play: {
-    id: 'all_play',
-    label: 'All-Play Finale',
-    badge: '⚡ All-Play Blitz (2× Pts)',
-    description: 'BOTH teams race to guess at the same time for double points!',
-    bonusPoints: 0,
-    multiplier: 2
-  }
 };
 
 class HostEngine {
@@ -53,11 +31,15 @@ class HostEngine {
     this.mirrorCanvas = new FingerPaintCanvas(offscreenEl);
 
     this.settings = {
+      gameMode: 'teams', // 'teams' | 'solo'
       guessMode: 'typed', // 'typed' | 'verbal'
       turnSeconds: 60,
-      rounds: 5,
+      pickSeconds: 10, // 5 | 10 | 15 | 0 (No Timer)
+      rounds: 10, // 1..40 total drawings across all players
       stealEnabled: true,
       chaosEnabled: true,
+      twistFrequency: 'half', // 'off' | 'every' | 'half' | 'final'
+      enabledTwists: [...ALL_TWIST_IDS],
       letterHints: true,
       kidsOnly: false
     };
@@ -65,7 +47,7 @@ class HostEngine {
     this.phase = 'LOBBY'; // LOBBY | PICK_WORD | PAINTING | STEAL | TURN_REVEAL | GAME_OVER
     this.paused = false;
 
-    this.players = new Map(); // playerId -> { id, name, team: 'red'|'blue', isHost, connected, connId, drawCount, pointsEarned, fastGuessCount }
+    this.players = new Map(); // playerId -> { id, name, team: 'red'|'blue', isHost, connected, connId, drawCount, score, pointsEarned }
     this.spectators = new Map(); // playerId -> { id, name, connId }
     this.connToClient = new Map(); // connId -> { id, role: 'player'|'spectator' }
 
@@ -79,22 +61,24 @@ class HostEngine {
       connId: 'local_host_client',
       lastSeen: Date.now(),
       drawCount: 0,
+      score: 0,
       pointsEarned: 0
     });
     this.connToClient.set('local_host_client', { id: hostPlayerId, role: 'player' });
 
     this.scores = { red: 0, blue: 0 };
     this.teamCursors = { red: 0, blue: 0 };
+    this.soloCursor = 0;
     this.round = 1;
-    this.turnInRound = 0; // 0 = first team of round, 1 = second team of round
-    this.roundTwist = null; // shared twist object for fairness across both turns of a round
-    this.turnQueue = [];
+    this.turnNumber = 0;
+    this.roundTwist = null; // shared twist object for fairness across a Red+Blue pair
 
     this.currentTurn = null;
     this.guessFeed = [];
     this.gallery = [];
     this._tickInterval = null;
     this._phaseEndTimeout = null;
+    this._galleryTimers = [];
     this._lastTickWholeSecond = null;
     this._presenceInterval = setInterval(() => this._sweepPresence(), 10000);
   }
@@ -154,7 +138,15 @@ class HostEngine {
         break;
       case 'UPDATE_SETTINGS':
         if (this._isHostConn(connId) && this.phase === 'LOBBY') {
-          this.settings = { ...this.settings, ...msg.settings };
+          const next = { ...this.settings, ...msg.settings };
+          next.gameMode = next.gameMode === 'solo' ? 'solo' : 'teams';
+          const rawRounds = Number(next.rounds);
+          next.rounds = Number.isFinite(rawRounds) ? Math.max(1, Math.min(40, Math.round(rawRounds))) : 10;
+          const validFreq = ['off', 'every', 'half', 'final'];
+          next.twistFrequency = validFreq.includes(next.twistFrequency) ? next.twistFrequency : 'half';
+          next.enabledTwists = sanitizeEnabledTwists(next.enabledTwists);
+          next.chaosEnabled = next.twistFrequency !== 'off' && next.enabledTwists.length > 0;
+          this.settings = next;
           this.broadcastState();
         }
         break;
@@ -195,8 +187,16 @@ class HostEngine {
         break;
       case 'HOST_ADJUST_SCORE':
         if (this._isHostConn(connId)) {
-          const team = msg.team === 'blue' ? 'blue' : 'red';
-          this.scores[team] = Math.max(0, this.scores[team] + (Number(msg.delta) || 0));
+          const delta = Number(msg.delta) || 0;
+          if (msg.playerId) {
+            const p = this.players.get(msg.playerId);
+            if (p) {
+              p.score = Math.max(0, (p.score || 0) + delta);
+            }
+          } else {
+            const team = msg.team === 'blue' ? 'blue' : 'red';
+            this.scores[team] = Math.max(0, this.scores[team] + delta);
+          }
           this.broadcastState();
         }
         break;
@@ -281,6 +281,7 @@ class HostEngine {
         connId,
         lastSeen: Date.now(),
         drawCount: 0,
+        score: 0,
         pointsEarned: 0
       });
     }
@@ -296,7 +297,7 @@ class HostEngine {
       this._syncCanvasToConn(connId);
       if (this.currentTurn.artistId === id) {
         if (this.phase === 'PICK_WORD') {
-          this.net.sendTo(connId, { type: 'WORD_CHOICES', choices: this.currentTurn.choices });
+          this.net.sendTo(connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, choices: this.currentTurn.choices });
         } else if (this.phase === 'PAINTING' || this.phase === 'STEAL') {
           this.net.sendTo(connId, { type: 'YOUR_SECRET_WORD', word: this.currentTurn.selected.word, points: this.currentTurn.selected.points });
         }
@@ -335,6 +336,15 @@ class HostEngine {
   _kickPlayer(playerId) {
     const p = this.players.get(playerId);
     if (!p) return;
+    if (this.settings.gameMode === 'solo') {
+      const all = [...this.players.values()];
+      const connected = all.filter((pl) => pl.connected);
+      const list = connected.length > 0 ? connected : all;
+      const idx = list.findIndex((pl) => pl.id === playerId);
+      if (idx !== -1 && idx < this.soloCursor) {
+        this.soloCursor = Math.max(0, this.soloCursor - 1);
+      }
+    }
     if (p.connId) {
       this.net.sendTo(p.connId, { type: 'KICKED' });
       this.connToClient.delete(p.connId);
@@ -354,13 +364,16 @@ class HostEngine {
   startGame() {
     this.scores = { red: 0, blue: 0 };
     this.teamCursors = { red: 0, blue: 0 };
+    this.soloCursor = 0;
     this.round = 1;
-    this.turnInRound = 0;
+    this.turnNumber = 0;
+    this.roundTwist = null;
     this.gallery = [];
     this.guessFeed = [];
     this.paused = false;
     for (const p of this.players.values()) {
       p.drawCount = 0;
+      p.score = 0;
       p.pointsEarned = 0;
     }
     this._startNextTurn();
@@ -370,6 +383,7 @@ class HostEngine {
     this._clearTimers();
     this.phase = 'LOBBY';
     this.currentTurn = null;
+    this.turnNumber = 0;
     this.guessFeed = [];
     this.mirrorCanvas.resetBlank();
     this.mirrorCanvas.setTwistRules({});
@@ -377,28 +391,28 @@ class HostEngine {
     this.broadcastState();
   }
 
-  _pickRoundTwist() {
-    if (!this.settings.chaosEnabled) return null;
-    if (this.round === this.settings.rounds) {
-      // Exciting All-Play Finale twist on the final round if both teams have players!
-      if (this._teamMembers('red').length > 0 && this._teamMembers('blue').length > 0) {
-        return { ...CHAOS_TWISTS.all_play };
-      }
-    }
-    if (this.round < 2) return null;
-    // Roughly 55% chance from Round 2 onward, identical for both teams in that round
-    if (Math.random() > 0.55) return null;
+  _getTotalDrawings() {
+    const raw = Number(this.settings.rounds);
+    return Number.isFinite(raw) ? Math.max(1, Math.min(40, Math.round(raw))) : 10;
+  }
 
-    const pool = ['two_color', 'disappearing_ink', 'stroke_limit'];
-    const pickKey = pool[Math.floor(Math.random() * pool.length)];
-    const base = { ...CHAOS_TWISTS[pickKey] };
-    if (pickKey === 'two_color') {
-      const nonBlack = PAINT_COLORS.filter((c) => c.id !== 'black');
-      const partner = nonBlack[Math.floor(Math.random() * nonBlack.length)];
-      base.allowedColors = [PAINT_COLORS[0].hex, partner.hex];
-      base.partnerName = partner.name;
-    }
-    return base;
+  _pickRoundTwist(totalDrawings, activeTeamsCount) {
+    const isSolo = this.settings.gameMode === 'solo';
+    const hasTwoTeams = !isSolo && this._teamMembers('red').length > 0 && this._teamMembers('blue').length > 0;
+    const totalPairs = Math.ceil(totalDrawings / Math.max(1, activeTeamsCount));
+    const isFinalBlock = isSolo
+      ? this.turnNumber >= Math.max(1, totalDrawings - (totalDrawings >= 6 ? 1 : 0))
+      : this.round === totalPairs && totalDrawings >= 2;
+
+    return pickTwistForTurn({
+      frequency: this.settings.twistFrequency || (this.settings.chaosEnabled ? 'half' : 'off'),
+      enabledTwists: this.settings.enabledTwists,
+      isSolo,
+      hasTwoTeams,
+      turnNumber: this.turnNumber,
+      totalDrawings,
+      isFinalBlock
+    });
   }
 
   _getActiveTeamsForMatch() {
@@ -419,26 +433,45 @@ class HostEngine {
     return list[idx];
   }
 
+  _pickNextSoloArtist() {
+    const all = [...this.players.values()];
+    const connected = all.filter((p) => p.connected);
+    const list = connected.length > 0 ? connected : all;
+    if (list.length === 0) return null;
+    const idx = this.soloCursor % list.length;
+    this.soloCursor = (idx + 1) % list.length;
+    return list[idx];
+  }
+
   _startNextTurn() {
     this._clearTimers();
-    const activeTeams = this._getActiveTeamsForMatch();
+    const totalDrawings = this._getTotalDrawings();
+    this.turnNumber++;
 
-    if (this.turnInRound >= activeTeams.length) {
-      this.round++;
-      this.turnInRound = 0;
-    }
-
-    if (this.round > this.settings.rounds) {
+    if (this.turnNumber > totalDrawings) {
       this._endGame();
       return;
     }
 
-    if (this.turnInRound === 0) {
-      this.roundTwist = this._pickRoundTwist();
+    const isSolo = this.settings.gameMode === 'solo';
+    let team = 'solo';
+    let artist = null;
+
+    if (isSolo) {
+      this.round = this.turnNumber;
+      this.roundTwist = this._pickRoundTwist(totalDrawings, 1);
+      artist = this._pickNextSoloArtist();
+    } else {
+      const activeTeams = this._getActiveTeamsForMatch();
+      const idxInPair = (this.turnNumber - 1) % activeTeams.length;
+      this.round = Math.floor((this.turnNumber - 1) / activeTeams.length) + 1;
+      if (idxInPair === 0) {
+        this.roundTwist = this._pickRoundTwist(totalDrawings, activeTeams.length);
+      }
+      team = activeTeams[idxInPair];
+      artist = this._pickArtistForTeam(team);
     }
 
-    const team = activeTeams[this.turnInRound];
-    const artist = this._pickArtistForTeam(team);
     if (!artist) {
       this._endGame();
       return;
@@ -451,6 +484,9 @@ class HostEngine {
 
     const twist = this.roundTwist ? { ...this.roundTwist } : null;
 
+    const rawPick = Number(this.settings.pickSeconds);
+    const pickSec = Number.isFinite(rawPick) && rawPick >= 0 ? rawPick : 10;
+
     this.currentTurn = {
       team,
       artistId: artist.id,
@@ -460,11 +496,13 @@ class HostEngine {
       twist,
       revealIndices: [],
       startedAt: null,
-      secondsLeft: 8,
-      totalSeconds: 8,
-      stealTeam: team === 'red' ? 'blue' : 'red',
+      secondsLeft: pickSec > 0 ? pickSec : null,
+      totalSeconds: pickSec > 0 ? pickSec : null,
+      stealTeam: isSolo ? null : team === 'red' ? 'blue' : 'red',
       winnerTeam: null,
+      winnerPlayerId: null,
       winnerName: null,
+      guessedBy: null,
       pointsAwarded: 0,
       reason: ''
     };
@@ -474,26 +512,24 @@ class HostEngine {
     this.paused = false;
 
     this.mirrorCanvas.resetBlank();
-    this.mirrorCanvas.setTwistRules({
-      disappearingInk: twist?.id === 'disappearing_ink',
-      maxStrokes: twist?.id === 'stroke_limit' ? 4 : null,
-      allowedColors: twist?.allowedColors || null
-    });
+    this.mirrorCanvas.setTwistRules(twist || {});
     this.net.broadcast({ type: 'CANVAS_OP', payload: { op: 'reset' } });
 
     this.broadcastState();
 
     // Send secret choices ONLY to the Artist's connection
     if (artist.connId) {
-      this.net.sendTo(artist.connId, { type: 'WORD_CHOICES', choices });
+      this.net.sendTo(artist.connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, choices });
     }
 
-    this._startCountdown(() => {
-      // Auto-pick Medium (index 1) if artist didn't choose in 8s
-      if (this.phase === 'PICK_WORD') {
-        this._beginPaintingWithChoice(1);
-      }
-    });
+    if (pickSec > 0) {
+      this._startCountdown(() => {
+        // Auto-pick Medium (index 1) if artist didn't choose in time
+        if (this.phase === 'PICK_WORD') {
+          this._beginPaintingWithChoice(1);
+        }
+      });
+    }
   }
 
   _handlePickWord(connId, index) {
@@ -600,11 +636,16 @@ class HostEngine {
     const player = this.players.get(info.id);
     if (!player || player.id === this.currentTurn.artistId) return;
 
+    const isSolo = this.settings.gameMode === 'solo';
     const isAllPlay = this.currentTurn.twist?.id === 'all_play';
-    if (this.phase === 'PAINTING' && !isAllPlay && player.team !== this.currentTurn.team) {
-      return; // Opposing team waits for Steal unless All-Play
-    }
-    if (this.phase === 'STEAL' && player.team !== this.currentTurn.stealTeam) {
+    if (!isSolo) {
+      if (this.phase === 'PAINTING' && !isAllPlay && player.team !== this.currentTurn.team) {
+        return; // Opposing team waits for Steal unless All-Play
+      }
+      if (this.phase === 'STEAL' && player.team !== this.currentTurn.stealTeam) {
+        return;
+      }
+    } else if (this.phase !== 'PAINTING') {
       return;
     }
 
@@ -627,14 +668,15 @@ class HostEngine {
       this._pushGuessFeed({
         playerId: player.id,
         name: player.name,
-        team: player.team,
+        team: isSolo ? 'solo' : player.team,
         text: '🎉 GOT IT!',
         status: 'exact'
       });
 
       this._finishTurnWin({
-        winnerTeam: player.team,
-        winnerName: player.name,
+        winnerTeam: isSolo ? 'solo' : player.team,
+        winnerName: isSolo ? this.currentTurn.artistName : player.name,
+        guessedBy: player.name,
         points: totalPts,
         wasSteal: this.phase === 'STEAL'
       });
@@ -645,7 +687,7 @@ class HostEngine {
       this._pushGuessFeed({
         playerId: player.id,
         name: player.name,
-        team: player.team,
+        team: isSolo ? 'solo' : player.team,
         text: clean,
         status: 'close'
       });
@@ -657,7 +699,7 @@ class HostEngine {
     this._pushGuessFeed({
       playerId: player.id,
       name: player.name,
-      team: player.team,
+      team: isSolo ? 'solo' : player.team,
       text: clean,
       status: 'miss'
     });
@@ -671,10 +713,11 @@ class HostEngine {
     const isArtistOrHost = info.id === this.currentTurn.artistId || info.id === this.hostPlayerId;
     if (!isArtistOrHost) return;
 
-    if (outcome === 'got_it' && (this.phase === 'PAINTING' || this.phase === 'STEAL')) {
+    const isSolo = this.settings.gameMode === 'solo';
+    if (outcome === 'got_it' && (this.phase === 'PAINTING' || (!isSolo && this.phase === 'STEAL'))) {
       const basePts = this.currentTurn.selected.points;
       const twist = this.currentTurn.twist;
-      const winningTeam = this.phase === 'STEAL' ? this.currentTurn.stealTeam : this.currentTurn.team;
+      const winningTeam = isSolo ? 'solo' : this.phase === 'STEAL' ? this.currentTurn.stealTeam : this.currentTurn.team;
       let pts = basePts;
       if (this.phase === 'STEAL') {
         pts = Math.round(basePts * 0.5);
@@ -685,7 +728,8 @@ class HostEngine {
       }
       this._finishTurnWin({
         winnerTeam: winningTeam,
-        winnerName: TEAM_INFO[winningTeam].name,
+        winnerName: isSolo ? this.currentTurn.artistName : TEAM_INFO[winningTeam].name,
+        guessedBy: null,
         points: pts,
         wasSteal: this.phase === 'STEAL'
       });
@@ -705,10 +749,11 @@ class HostEngine {
 
   _onPaintingTimerExpired() {
     if (!this.currentTurn) return;
+    const isSolo = this.settings.gameMode === 'solo';
     const isAllPlay = this.currentTurn.twist?.id === 'all_play';
-    const stealMembers = this._teamMembers(this.currentTurn.stealTeam);
+    const stealMembers = !isSolo && this.currentTurn.stealTeam ? this._teamMembers(this.currentTurn.stealTeam) : [];
 
-    if (this.settings.stealEnabled && !isAllPlay && stealMembers.length > 0) {
+    if (!isSolo && this.settings.stealEnabled && !isAllPlay && stealMembers.length > 0) {
       this.phase = 'STEAL';
       this.currentTurn.totalSeconds = 15;
       this.currentTurn.secondsLeft = 15;
@@ -719,27 +764,51 @@ class HostEngine {
     }
   }
 
-  _finishTurnWin({ winnerTeam, winnerName, points, wasSteal }) {
+  _finishTurnWin({ winnerTeam, winnerName, guessedBy = null, points, wasSteal }) {
     this._clearTimers();
-    this.scores[winnerTeam] += points;
+    const isSolo = this.settings.gameMode === 'solo';
     const artist = this.players.get(this.currentTurn.artistId);
-    if (artist) {
-      artist.pointsEarned += points;
+
+    if (isSolo) {
+      if (artist) {
+        artist.score = (artist.score || 0) + points;
+        artist.pointsEarned += points;
+      }
+      this.currentTurn.winnerTeam = 'solo';
+      this.currentTurn.winnerPlayerId = artist ? artist.id : null;
+      this.currentTurn.winnerName = artist ? artist.name : winnerName;
+      this.currentTurn.guessedBy = guessedBy;
+    } else {
+      this.scores[winnerTeam] += points;
+      if (artist) {
+        artist.pointsEarned += points;
+      }
+      this.currentTurn.winnerTeam = winnerTeam;
+      this.currentTurn.winnerPlayerId = null;
+      this.currentTurn.winnerName = winnerName;
+      this.currentTurn.guessedBy = guessedBy;
     }
 
-    this.currentTurn.winnerTeam = winnerTeam;
-    this.currentTurn.winnerName = winnerName;
     this.currentTurn.pointsAwarded = points;
     this.currentTurn.reason = wasSteal ? 'STEAL!' : 'GUESSED!';
 
-    this._saveToGallery(winnerTeam, points, wasSteal ? '⚡ Stolen!' : `✅ ${winnerName}`);
+    const badgeText = isSolo
+      ? guessedBy
+        ? `✅ ${guessedBy} → ${this.currentTurn.artistName}`
+        : `✅ ${this.currentTurn.artistName} Scored`
+      : wasSteal
+      ? '⚡ Stolen!'
+      : `✅ ${winnerName}`;
+    this._saveToGallery(this.currentTurn.winnerTeam, points, badgeText);
     this._enterRevealPhase();
   }
 
   _finishTurnMissed() {
     this._clearTimers();
     this.currentTurn.winnerTeam = null;
+    this.currentTurn.winnerPlayerId = null;
     this.currentTurn.winnerName = null;
+    this.currentTurn.guessedBy = null;
     this.currentTurn.pointsAwarded = 0;
     this.currentTurn.reason = 'TIME UP';
 
@@ -751,6 +820,7 @@ class HostEngine {
     const word = this.currentTurn.selected?.word || 'Mystery';
     const image = this.mirrorCanvas.exportThumbnail(360);
     this.gallery.push({
+      turnNumber: this.turnNumber,
       round: this.round,
       team: this.currentTurn.team,
       artistName: this.currentTurn.artistName,
@@ -770,7 +840,6 @@ class HostEngine {
     this.broadcastState();
 
     this._phaseEndTimeout = setTimeout(() => {
-      this.turnInRound++;
       this._startNextTurn();
     }, 4800);
   }
@@ -784,16 +853,20 @@ class HostEngine {
   _skipTurn() {
     if (!this.currentTurn) return;
     this._clearTimers();
+    if (this.phase === 'TURN_REVEAL') {
+      this._startNextTurn();
+      return;
+    }
     if (this.currentTurn.selected) {
       this._finishTurnMissed();
     } else {
-      this.turnInRound++;
       this._startNextTurn();
     }
   }
 
   _endGame() {
     this._clearTimers();
+    this.mirrorCanvas.setTwistRules({});
     this.phase = 'GAME_OVER';
     this.currentTurn = null;
     this.paused = false;
@@ -802,14 +875,34 @@ class HostEngine {
   }
 
   _broadcastGalleryItems() {
+    const stagger = this.gallery.length > 6 ? 25 : 0;
     this.gallery.forEach((item, index) => {
-      this.net.broadcast({ type: 'GALLERY_ITEM', index, item });
+      if (stagger > 0) {
+        const t = setTimeout(() => {
+          if (this.phase === 'GAME_OVER') {
+            this.net.broadcast({ type: 'GALLERY_ITEM', index, item });
+          }
+        }, index * stagger);
+        this._galleryTimers.push(t);
+      } else {
+        this.net.broadcast({ type: 'GALLERY_ITEM', index, item });
+      }
     });
   }
 
   _sendGalleryItemsToConn(connId) {
+    const stagger = this.gallery.length > 6 ? 25 : 0;
     this.gallery.forEach((item, index) => {
-      this.net.sendTo(connId, { type: 'GALLERY_ITEM', index, item });
+      if (stagger > 0) {
+        const t = setTimeout(() => {
+          if (this.phase === 'GAME_OVER') {
+            this.net.sendTo(connId, { type: 'GALLERY_ITEM', index, item });
+          }
+        }, index * stagger);
+        this._galleryTimers.push(t);
+      } else {
+        this.net.sendTo(connId, { type: 'GALLERY_ITEM', index, item });
+      }
     });
   }
 
@@ -822,10 +915,15 @@ class HostEngine {
       clearTimeout(this._phaseEndTimeout);
       this._phaseEndTimeout = null;
     }
+    if (this._galleryTimers && this._galleryTimers.length > 0) {
+      for (const t of this._galleryTimers) clearTimeout(t);
+      this._galleryTimers = [];
+    }
   }
 
   buildPublicState() {
     const turn = this.currentTurn;
+    const totalDrawings = this._getTotalDrawings();
     let publicTurn = null;
 
     if (turn) {
@@ -837,7 +935,7 @@ class HostEngine {
         artistName: turn.artistName,
         stealTeam: turn.stealTeam,
         twist: turn.twist,
-        secondsLeft: Math.ceil(turn.secondsLeft),
+        secondsLeft: turn.secondsLeft === null ? null : Math.ceil(turn.secondsLeft),
         totalSeconds: turn.totalSeconds,
         category: selected ? selected.category : null,
         points: selected ? selected.points : null,
@@ -849,7 +947,9 @@ class HostEngine {
         wordLength: selected ? selected.word.replace(/\s+/g, '').length : 0,
         revealedWord: revealWordNow && selected ? selected.word : null,
         winnerTeam: turn.winnerTeam,
+        winnerPlayerId: turn.winnerPlayerId || null,
         winnerName: turn.winnerName,
+        guessedBy: turn.guessedBy || null,
         pointsAwarded: turn.pointsAwarded,
         reason: turn.reason
       };
@@ -860,8 +960,11 @@ class HostEngine {
       roomCode: this.net.roomCode,
       phase: this.phase,
       paused: this.paused,
+      gameMode: this.settings.gameMode,
+      turnNumber: this.turnNumber,
+      totalDrawings,
       round: this.round,
-      totalRounds: this.settings.rounds,
+      totalRounds: totalDrawings,
       settings: { ...this.settings },
       scores: { ...this.scores },
       players: [...this.players.values()].map((p) => ({
@@ -871,6 +974,7 @@ class HostEngine {
         isHost: p.isHost,
         connected: p.connected,
         drawCount: p.drawCount,
+        score: p.score || 0,
         pointsEarned: p.pointsEarned
       })),
       spectatorCount: this.spectators.size,
@@ -889,6 +993,7 @@ class HostEngine {
 
   destroy() {
     this._clearTimers();
+    this.mirrorCanvas.setTwistRules({});
     if (this._presenceInterval) {
       clearInterval(this._presenceInterval);
       this._presenceInterval = null;
@@ -898,7 +1003,6 @@ class HostEngine {
 
 Object.assign(FPP, {
   TEAM_INFO,
-  CHAOS_TWISTS,
   HostEngine
 });
 })();
