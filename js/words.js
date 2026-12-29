@@ -1,4 +1,4 @@
-// Curated drawable prompt bank across 14 single-topic categories (850+ unique prompts)
+// Curated drawable prompt bank across 19 single-topic categories (1,000 unique prompts)
 // Format per compact tuple: [word, difficulty (1=Easy, 2=Medium, 3=Hard), kids (1=yes, 0=no)]
 (() => {
 const FPP = (window.FPP = window.FPP || {});
@@ -224,6 +224,41 @@ const RAW_CATEGORIES = {
     ['Moonwalk', 2, 1],
     ['Shortcut', 3, 1], ['Treadmill', 3, 0], ['Quicksand', 3, 1], ['Trapdoor', 3, 1], ['Jack-in-the-Box', 3, 1],
     ['Merry-Go-Round', 3, 1], ['Waterbed', 3, 0], ['Lawn Flamingo', 3, 0], ['Time Machine', 3, 1]
+  ],
+  'Clothing': [
+    ['Shirt', 1, 1], ['Pants', 1, 1], ['Dress', 1, 1], ['Socks', 1, 1], ['Boots', 1, 1],
+    ['Scarf', 1, 1], ['Mittens', 1, 1], ['Jacket', 1, 1],
+    ['Sweater', 2, 1], ['Hoodie', 2, 1], ['Beanie', 2, 1], ['Flip-Flops', 2, 1], ['Cowboy Hat', 2, 1],
+    ['Rain Boots', 2, 1], ['Overalls', 2, 1], ['Bow Tie', 2, 1], ['Swimsuit', 2, 1], ['Pajamas', 2, 1],
+    ['Cape', 2, 1],
+    ['Tuxedo', 3, 0], ['Sombrero', 3, 1]
+  ],
+  'Music': [
+    ['Music Note', 1, 1], ['Flute', 1, 1], ['Harp', 1, 1], ['Banjo', 1, 1], ['Whistle', 1, 1],
+    ['Harmonica', 2, 1], ['Xylophone', 2, 1], ['Tambourine', 2, 1], ['Ukulele', 2, 1], ['Maracas', 2, 1],
+    ['Tuba', 2, 1], ['Clarinet', 2, 1], ['Cymbals', 2, 1], ['Boombox', 2, 1], ['Vinyl Record', 2, 0],
+    ['Electric Guitar', 2, 1],
+    ['Bagpipes', 3, 1], ['Metronome', 3, 0], ['Conductor', 3, 1], ['Karaoke', 3, 1]
+  ],
+  'Jobs': [
+    ['Teacher', 1, 1], ['Farmer', 1, 1], ['Pilot', 1, 1], ['Baker', 1, 1], ['Painter', 1, 1],
+    ['Firefighter', 2, 1], ['Police Officer', 2, 1], ['Dentist', 2, 1], ['Lifeguard', 2, 1], ['Mechanic', 2, 1],
+    ['Mail Carrier', 2, 1], ['Barber', 2, 1], ['Gardener', 2, 1], ['Referee', 2, 1], ['Magician', 2, 1],
+    ['Zookeeper', 2, 1],
+    ['Veterinarian', 3, 1], ['Photographer', 3, 1], ['Carpenter', 3, 1], ['Architect', 3, 0]
+  ],
+  'Holidays': [
+    ['Christmas Tree', 1, 1], ['Easter Egg', 1, 1], ['Birthday Cake', 1, 1], ['Party Hat', 1, 1], ['Sleigh', 1, 1],
+    ['Reindeer', 1, 1],
+    ['Jack-o-Lantern', 2, 1], ['Stocking', 2, 1], ['Wreath', 2, 1], ['Candy Corn', 2, 1], ['Gingerbread House', 2, 1],
+    ['Snow Globe', 2, 1], ['Shamrock', 2, 1], ['Cupid', 2, 1], ['Pinata', 2, 1], ['Confetti', 2, 1],
+    ['Menorah', 3, 1], ['Dreidel', 3, 1], ['Mistletoe', 3, 0], ['New Year Ball', 3, 1]
+  ],
+  'Space': [
+    ['Comet', 1, 1], ['Meteor', 1, 1], ['Satellite', 1, 1], ['Starship', 1, 1], ['Moon Crater', 1, 1],
+    ['Asteroid', 2, 1], ['Eclipse', 2, 1], ['Constellation', 2, 1], ['Space Helmet', 2, 1], ['Mars Rover', 2, 1],
+    ['Milky Way', 2, 1], ['Rocket Launch', 2, 1], ['Spacewalk', 2, 1], ['Solar Flare', 2, 0], ['Ringed Planet', 2, 1],
+    ['Supernova', 3, 0], ['Zero Gravity', 3, 1], ['Moon Landing', 3, 1], ['Alien Abduction', 3, 0], ['Wormhole', 3, 0]
   ]
 };
 

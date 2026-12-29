@@ -192,7 +192,7 @@ if (typeof ResizeObserver !== 'undefined') {
   }
 }
 
-// Build strictly 6 glossy Finger-Paint Pots (vertical rail over bottom-left canvas) + 4 Brush Size Buttons
+// Build 8 glossy Finger-Paint Pots (vertical rail over bottom-left canvas) + 4 Brush Size Buttons
 function initPaintPalette() {
   const potsRow = $('paint-pots-row');
   potsRow.innerHTML = '';

@@ -1022,6 +1022,19 @@ html, body {
   font-size: 0.72rem;
 }
 
+@media (max-height: 640px) {
+  .paint-pots-rail {
+    gap: 4px;
+    padding: 4px;
+    left: 6px;
+    bottom: 6px;
+  }
+  .paint-pot {
+    width: 24px;
+    height: 24px;
+  }
+}
+
 .tools-row {
   display: flex;
   align-items: center;

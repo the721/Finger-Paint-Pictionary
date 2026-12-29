@@ -1,5 +1,5 @@
 // Deterministic 900x1200 Finger-Paint Canvas Engine
-// Strictly 6 Paint Colors + Warm Art Paper Eraser + Non-Recursive Scanline Flood Fill
+// 8 Paint Colors + Warm Art Paper Eraser + Non-Recursive Scanline Flood Fill
 (() => {
 const FPP = (window.FPP = window.FPP || {});
 
@@ -10,9 +10,11 @@ const PAPER_COLOR = '#FFFDF7';
 const PAINT_COLORS = [
   { id: 'black', name: 'Charcoal Black', hex: '#1E2229' },
   { id: 'red', name: 'Cherry Red', hex: '#E63946' },
+  { id: 'orange', name: 'Tangerine Orange', hex: '#FB8500' },
   { id: 'yellow', name: 'Sunshine Yellow', hex: '#FFB703' },
   { id: 'green', name: 'Grass Green', hex: '#2A9D50' },
   { id: 'blue', name: 'Sky Blue', hex: '#1D84E5' },
+  { id: 'purple', name: 'Grape Purple', hex: '#8338EC' },
   { id: 'brown', name: 'Cocoa Brown', hex: '#9C5221' }
 ];
 
