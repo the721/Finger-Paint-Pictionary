@@ -105,6 +105,8 @@ let lastPhase = null;
 let lastTimerWhole = null;
 let lastTurnKey = null;
 let lastClueCount = 0;
+let lastSessionId = null;
+let lastStateSeq = 0;
 let joinPreferredTeam = '';
 let receivedGallery = [];
 let pendingWordChoices = null; // { turnNumber, choices }
@@ -128,7 +130,12 @@ const twistFx = new TwistFxOverlay($('fx-overlay'), $('easel-surface'));
 const paintCanvas = new FingerPaintCanvas($('paint-canvas'), {
   onEmit: (payload) => {
     if (activeMode === 'multiplayer' && clientTransport) {
-      clientTransport.send({ type: 'CANVAS_OP', payload });
+      clientTransport.send({
+        type: 'CANVAS_OP',
+        turnNumber: roomState?.turnNumber || 0,
+        turnEpoch: roomState?.turnEpoch || 0,
+        payload
+      });
     }
   },
   onStrokeStateChange: (stats) => {
@@ -626,6 +633,8 @@ function teardownMultiplayer() {
   lastTimerWhole = null;
   lastTurnKey = null;
   lastClueCount = 0;
+  lastSessionId = null;
+  lastStateSeq = 0;
   lastDrawerQRCode = null;
   lastDrawerPlayersSig = '';
   receivedGallery = [];
@@ -769,6 +778,18 @@ function attachClientTransport(transport) {
         if (clientTransport && typeof clientTransport.markJoined === 'function') {
           clientTransport.markJoined();
         }
+        // Drop stale out-of-order ROOM_STATE arriving late from a lagging relay
+        if (msg.sessionId && lastSessionId && msg.sessionId === lastSessionId) {
+          if (typeof msg.stateSeq === 'number' && msg.stateSeq <= lastStateSeq) {
+            break;
+          }
+        } else if (msg.sessionId && msg.sessionId !== lastSessionId) {
+          lastSessionId = msg.sessionId;
+          lastStateSeq = 0;
+        }
+        if (typeof msg.stateSeq === 'number') {
+          lastStateSeq = msg.stateSeq;
+        }
         $('join-status-msg').classList.add('hidden');
         handleRoomState(msg);
         break;
@@ -789,12 +810,29 @@ function attachClientTransport(transport) {
         }
         break;
       case 'CANVAS_OP':
+        // Ignore stale canvas ops from an earlier turn/rematch epoch
+        if (
+          typeof msg.turnEpoch === 'number' &&
+          roomState &&
+          typeof roomState.turnEpoch === 'number' &&
+          msg.turnEpoch < roomState.turnEpoch
+        ) {
+          break;
+        }
         paintCanvas.applyRemoteOp(msg.payload);
         if (msg.payload?.op === 'fill') {
           sound.playBucketSplash();
         }
         break;
       case 'WORD_CHOICES':
+        if (
+          typeof msg.turnEpoch === 'number' &&
+          roomState &&
+          typeof roomState.turnEpoch === 'number' &&
+          msg.turnEpoch < roomState.turnEpoch
+        ) {
+          break;
+        }
         pendingWordChoices = {
           turnNumber: msg.turnNumber || roomState?.turnNumber || null,
           choices: Array.isArray(msg.choices) ? msg.choices : []
@@ -802,19 +840,18 @@ function attachClientTransport(transport) {
         renderWordChoicesOverlay(pendingWordChoices.choices, !(roomState && roomState.paused));
         break;
       case 'YOUR_SECRET_WORD':
+        if (
+          typeof msg.turnEpoch === 'number' &&
+          roomState &&
+          typeof roomState.turnEpoch === 'number' &&
+          msg.turnEpoch < roomState.turnEpoch
+        ) {
+          break;
+        }
         mySecretWord = msg.word;
         mySecretPoints = msg.points;
         wordHiddenByArtist = false;
         updatePhoneStatusStrip();
-
-  // Single-word clues bar (50% / 70% / 90%) — hidden until first clue unlocks
-  const clues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
-  const showClues = Boolean((state.phase === 'PAINTING' || state.phase === 'STEAL') && clues.length > 0);
-  if (showClues && clues.length > lastClueCount) {
-    sound.playPop();
-  }
-  lastClueCount = showClues ? clues.length : 0;
-  renderPhoneClueBar(showClues ? clues : []);
         break;
       case 'GUESS_FEEDBACK':
         if (msg.status === 'close') {
@@ -990,15 +1027,6 @@ $('btn-verbal-pass').addEventListener('click', () => {
 $('btn-toggle-word-hide').addEventListener('click', () => {
   wordHiddenByArtist = !wordHiddenByArtist;
   updatePhoneStatusStrip();
-
-  // Single-word clues bar (50% / 70% / 90%) — hidden until first clue unlocks
-  const clues = Array.isArray(turn?.revealedClues) ? turn.revealedClues : [];
-  const showClues = Boolean((state.phase === 'PAINTING' || state.phase === 'STEAL') && clues.length > 0);
-  if (showClues && clues.length > lastClueCount) {
-    sound.playPop();
-  }
-  lastClueCount = showClues ? clues.length : 0;
-  renderPhoneClueBar(showClues ? clues : []);
 });
 
 $('btn-play-again').addEventListener('click', () => {
@@ -1047,6 +1075,9 @@ function handleRoomState(state) {
     mySecretPoints = 0;
     wordHiddenByArtist = false;
     twistFx.resetTurn();
+    if (state.phase === 'PICK_WORD') {
+      paintCanvas.resetBlank();
+    }
     // Preserve pendingWordChoices if WORD_CHOICES arrived slightly ahead of this turn's ROOM_STATE
     if (
       pendingWordChoices &&

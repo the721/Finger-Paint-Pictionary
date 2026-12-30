@@ -24,7 +24,6 @@ const WSS_MQTT_URLS = [
 ];
 
 const WSS_NOSTR_URLS = [
-  'wss://nos.lol',
   'wss://relay.primal.net'
 ];
 
@@ -211,7 +210,7 @@ function createWssRoomBus(roomCode, role, selfId, onEnvelope, onStatusChange) {
     if (env.exclude && env.exclude === selfId) return;
     if (env.to && env.to !== '*' && env.to !== selfId) return;
     if (seenMids.has(env.mid)) return;
-    addBounded(seenMids, env.mid, 800);
+    addBounded(seenMids, env.mid, 8000);
     try {
       onEnvelope(env);
     } catch {
@@ -409,7 +408,7 @@ function createWssRoomBus(roomCode, role, selfId, onEnvelope, onStatusChange) {
             JSON.stringify([
               'REQ',
               st.subId,
-              { kinds: [24726], '#t': [tag], since: Math.floor(Date.now() / 1000) - 60 }
+              { kinds: [24726], '#t': [tag], since: Math.floor(Date.now() / 1000) - 5 }
             ])
           );
         } catch {
@@ -616,7 +615,7 @@ class HostNetwork {
         const mid = msg._mid || env.mid;
         if (mid) {
           if (this.seenClientMids.has(mid)) return;
-          addBounded(this.seenClientMids, mid, 1200);
+          addBounded(this.seenClientMids, mid, 8000);
         }
         this.onClientMessage(clientId, msg);
       },
@@ -720,7 +719,7 @@ class HostNetwork {
 
       if (data._mid) {
         if (this.seenClientMids.has(data._mid)) return;
-        addBounded(this.seenClientMids, data._mid, 1200);
+        addBounded(this.seenClientMids, data._mid, 8000);
       }
       this.onClientMessage(clientId, data);
     });
@@ -880,7 +879,7 @@ class ClientNetwork {
     const mid = msg._mid || fallbackMid;
     if (mid) {
       if (this.seenHostMids.has(mid)) return;
-      addBounded(this.seenHostMids, mid, 1200);
+      addBounded(this.seenHostMids, mid, 8000);
     }
     this.onMessage(msg);
     this._emit('message', msg);

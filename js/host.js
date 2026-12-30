@@ -24,6 +24,8 @@ class HostEngine {
   constructor(network, hostPlayerId, hostName) {
     this.net = network;
     this.hostPlayerId = hostPlayerId;
+    this.sessionId = FPP.generateId ? FPP.generateId('s') : `s_${Date.now()}`;
+    this.stateSeq = 1;
     this.deck = new WordDeck();
     this.sessionSeenWords = new Set();
 
@@ -73,6 +75,7 @@ class HostEngine {
     this.soloCursor = 0;
     this.round = 1;
     this.turnNumber = 0;
+    this.turnEpoch = 0;
     this.roundTwist = null; // shared twist object for fairness across a Red+Blue pair
 
     this.currentTurn = null;
@@ -169,7 +172,7 @@ class HostEngine {
         this._handlePickWord(connId, msg.index);
         break;
       case 'CANVAS_OP':
-        this._handleCanvasOp(connId, msg.payload);
+        this._handleCanvasOp(connId, msg.payload, msg.turnEpoch);
         break;
       case 'SUBMIT_GUESS':
         this._handleSubmitGuess(connId, msg.text);
@@ -301,9 +304,9 @@ class HostEngine {
       this._syncCanvasToConn(connId);
       if (this.currentTurn.artistId === id) {
         if (this.phase === 'PICK_WORD') {
-          this.net.sendTo(connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, choices: this.currentTurn.choices });
+          this.net.sendTo(connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, choices: this.currentTurn.choices });
         } else if (this.phase === 'PAINTING' || this.phase === 'STEAL') {
-          this.net.sendTo(connId, { type: 'YOUR_SECRET_WORD', word: this.currentTurn.selected.word, points: this.currentTurn.selected.points });
+          this.net.sendTo(connId, { type: 'YOUR_SECRET_WORD', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, word: this.currentTurn.selected.word, points: this.currentTurn.selected.points });
         }
       }
     }
@@ -312,6 +315,8 @@ class HostEngine {
   _syncCanvasToConn(connId) {
     this.net.sendTo(connId, {
       type: 'CANVAS_OP',
+      turnNumber: this.turnNumber,
+      turnEpoch: this.turnEpoch,
       payload: {
         op: 'sync',
         actions: this.mirrorCanvas.actions
@@ -388,10 +393,11 @@ class HostEngine {
     this.phase = 'LOBBY';
     this.currentTurn = null;
     this.turnNumber = 0;
+    this.turnEpoch++;
     this.guessFeed = [];
     this.mirrorCanvas.resetBlank();
     this.mirrorCanvas.setTwistRules({});
-    this.net.broadcast({ type: 'CANVAS_OP', payload: { op: 'reset' } });
+    this.net.broadcast({ type: 'CANVAS_OP', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, payload: { op: 'reset' } });
     this.broadcastState();
   }
 
@@ -451,6 +457,7 @@ class HostEngine {
     this._clearTimers();
     const totalDrawings = this._getTotalDrawings();
     this.turnNumber++;
+    this.turnEpoch++;
 
     if (this.turnNumber > totalDrawings) {
       this._endGame();
@@ -519,13 +526,12 @@ class HostEngine {
 
     this.mirrorCanvas.resetBlank();
     this.mirrorCanvas.setTwistRules(twist || {});
-    this.net.broadcast({ type: 'CANVAS_OP', payload: { op: 'reset' } });
-
     this.broadcastState();
+    this.net.broadcast({ type: 'CANVAS_OP', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, payload: { op: 'reset' } });
 
     // Send secret choices ONLY to the Artist's connection
     if (artist.connId) {
-      this.net.sendTo(artist.connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, choices });
+      this.net.sendTo(artist.connId, { type: 'WORD_CHOICES', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, choices });
     }
 
     if (pickSec > 0) {
@@ -567,6 +573,8 @@ class HostEngine {
       if (artist.connId) {
         this.net.sendTo(artist.connId, {
           type: 'YOUR_SECRET_WORD',
+          turnNumber: this.turnNumber,
+          turnEpoch: this.turnEpoch,
           word: chosen.word,
           points: chosen.points
         });
@@ -656,14 +664,15 @@ class HostEngine {
     return false;
   }
 
-  _handleCanvasOp(connId, payload) {
+  _handleCanvasOp(connId, payload, turnEpoch) {
     if (!this.currentTurn || (this.phase !== 'PAINTING' && this.phase !== 'STEAL')) return;
+    if (typeof turnEpoch === 'number' && turnEpoch > 0 && turnEpoch !== this.turnEpoch) return;
     const info = this.connToClient.get(connId);
     if (!info || info.id !== this.currentTurn.artistId) return;
     if (this.phase !== 'PAINTING') return; // Freeze canvas during Steal phase
 
     this.mirrorCanvas.applyRemoteOp(payload);
-    this.net.broadcast({ type: 'CANVAS_OP', payload }, connId);
+    this.net.broadcast({ type: 'CANVAS_OP', turnNumber: this.turnNumber, turnEpoch: this.turnEpoch, payload }, connId);
   }
 
   _handleSubmitGuess(connId, rawText) {
@@ -997,11 +1006,14 @@ class HostEngine {
 
     return {
       type: 'ROOM_STATE',
+      sessionId: this.sessionId,
+      stateSeq: this.stateSeq,
       roomCode: this.net.roomCode,
       phase: this.phase,
       paused: this.paused,
       gameMode: this.settings.gameMode,
       turnNumber: this.turnNumber,
+      turnEpoch: this.turnEpoch,
       totalDrawings,
       round: this.round,
       totalRounds: totalDrawings,
@@ -1028,6 +1040,7 @@ class HostEngine {
   }
 
   broadcastState() {
+    this.stateSeq++;
     this.net.broadcast(this.buildPublicState());
   }
 
